@@ -1,0 +1,171 @@
+# Phase 2: front-camera baseline
+
+Phase 2 is the number Phase 3 has to beat. It sees only `CAM_FRONT`. The grid,
+the labels, the loss metric, and the training budget stay fixed so a later
+6-camera Lift-Splat-Shoot run is a fair comparison rather than a different task.
+
+## How the ground truth is built
+
+The grid is ego-frame at the lidar keyframe. x is forward, y is left, z is up.
+Cells run from −50 m to +50 m at 0.5 m, which is 200×200. Row 0 is behind the
+vehicle. Column 0 is to the right (negative y). The PNG viewers flip the array
+so forward is up.
+
+Vehicle channel. Each box is transformed global → ego with the inverse of the
+lidar ego pose, and the bottom face is filled. The classes are nuScenes
+`vehicle.car`, `vehicle.truck`, `vehicle.bus` (rigid and bendy), `vehicle.trailer`,
+and `vehicle.construction`. Bikes and emergency vehicles are left out.
+`labels.min_visibility` defaults to 2. nuScenes levels are 1 (0–40% of the box
+visible), 2 (40–60%), 3 (60–80%), and 4 (80–100%). Level 1 is dropped so a
+fully hidden box is not a false negative for a camera. Set it to 1 to keep
+every box. The token on the annotation is the level string itself.
+
+Drivable channel. `NuScenesMap` polygons for the log's location are clipped
+around the ego, then rotated into the ego frame with the same matrix as the
+boxes. Exteriors are filled and holes are punched back out.
+
+`tools/precompute_labels.py` writes `uint8` arrays to
+`/scratch/$USER/lss-bev-cache/{version}/{split}/{token}.npz` plus a `meta.json`
+of the bounds, categories, and visibility floor. A config that does not match
+that file is refused. Training loads the npz and does not touch the map.
+
+## How IPM works
+
+The encoder (ResNet-18 or EfficientNet-B0, ImageNet weights, cut at stride 8)
+emits a feature per coarse pixel. That pixel is the center of its cell in the
+resized image. The intrinsic turns the pixel into a ray in the OpenCV camera
+(x right, y down, z forward). The extrinsic, the same `ego_from_camera` the
+dataset stores, puts the ray in ego. The hit on z = 0 is the ground point.
+Rays that point up, or that meet the plane behind the camera, are dropped.
+Hits are averaged into the 200×200 grid. A small conv decoder then predicts
+two logit channels. The rear half of the grid has no front-camera evidence;
+the decoder can only bleed a little from neighboring cells. That is expected,
+and it is why overall vehicle IoU sits well below a 6-camera model.
+
+## How the view transformer works
+
+The same encoder features are used, but geometry is not. Image width is flipped
+so image-left (ego +y) lines up with high BEV columns. Each column is flattened
+along height and channels, and a linear layer maps that vector to one full BEV
+column. Bilinear resize takes the feature width to 200 columns. The decoder is
+the same module IPM uses. This baseline is allowed to be wrong about metric
+depth; it exists so Phase 3 has to beat both a calibrated projection and a
+learned one.
+
+Color jitter does not move pixels, so the intrinsic is unchanged. A random
+crop shifts the principal point by the crop origin and scales the focal length
+by the resize back to the network resolution. The extrinsic is not touched,
+because the camera did not move.
+
+## Commands
+
+From the repo root, on a compute node, with the Phase 1 env. If that env was
+created before Phase 2, install the matching torchvision once:
+
+```bash
+conda install -y -c pytorch torchvision=0.20.1
+export TORCH_HOME=/scratch/$USER/torch
+export NUSCENES_ROOT=/scratch/$USER/nuscenes
+```
+
+Precompute labels. Mini first, then trainval. Train and val are separate.
+`data.max_samples` limits training only; the cache always covers the whole split.
+
+```bash
+python tools/precompute_labels.py --config configs/phase2_overfit.yaml --split train
+python tools/precompute_labels.py --config configs/phase2_overfit.yaml --split val
+python tools/precompute_labels.py --config configs/phase2_front.yaml --split train
+python tools/precompute_labels.py --config configs/phase2_front.yaml --split val
+```
+
+Look at one frame before trusting the loss. The cyan wedge should open
+forward over the road that is visible in the photo.
+
+```bash
+python tools/visualize_alignment.py --config configs/phase2_overfit.yaml --index 0 --output outputs/align
+```
+
+Overfit four mini samples. Loss should fall. Vehicle IoU on those samples
+should climb well above the chance level of a random head (often past 0.4,
+drivable past 0.6) within a couple of hundred steps. Augmentation is off here
+on purpose.
+
+```bash
+python train.py --config configs/phase2_overfit.yaml --max-steps 200 --no-resume
+```
+
+A one-step smoke that does not download ImageNet weights:
+
+```bash
+python train.py --config configs/phase2_debug.yaml --dummy --steps 1 --no-resume
+```
+
+Full IPM training uses the Phase 1 chain: 8 hour H200 chunks, resume from
+`last.pt`, stop with `scancel` on `CHAIN_JOB` or `touch` the `STOP` file.
+
+```bash
+mkdir -p outputs/slurm
+sbatch scripts/train_phase2.sbatch
+```
+
+View transformer, same budget, separate checkpoints:
+
+```bash
+LSS_CONFIG=configs/phase2_view.yaml CHECKPOINT_DIR=/scratch/$USER/lss-phase2-view \
+  sbatch scripts/train_phase2.sbatch
+```
+
+`wandb` is on for those two configs. Run `wandb login` once on the cluster.
+The run logs loss, vehicle IoU, drivable IoU, learning rate, and a panel of
+the camera, the ground truth, and the prediction.
+
+Eval on the official val split. Threshold 0.5, a sweep for the best threshold,
+distance bands 0–20 m, 20–35 m, and 35–50 m, and day/night/rain from the scene
+description. Day means the description does not contain "night". Rain is not
+exclusive of day or night. A JSON file is written under `results/` and a row
+is appended to `results/results.md`.
+
+```bash
+python eval.py --config configs/phase2_front.yaml \
+  --checkpoint /scratch/$USER/lss-phase2-ipm/last.pt
+python eval.py --config configs/phase2_view.yaml \
+  --checkpoint /scratch/$USER/lss-phase2-view/last.pt
+```
+
+Swap `model.backbone` to `efficientnet_b0` for the other ImageNet encoder.
+`model.kind` is the only switch between IPM and the view transformer.
+
+## What a healthy run looks like
+
+On full trainval, a single front camera usually lands roughly in these ranges
+after the 20 epoch budget. They are a sanity band, not a target to tune against.
+
+| | vehicle IoU @ 0.5 | drivable IoU @ 0.5 |
+| --- | --- | --- |
+| overall | about 0.15–0.35 | about 0.35–0.60 |
+| 0–20 m | higher than the 35–50 m band | higher than the far band |
+| night, rain | below the day number | below the day number |
+
+The best-threshold IoU should be a bit above the 0.5 number, not double it.
+0–20 m should beat 35–50 m. The far corners of the square grid are beyond 50 m
+radially and are left out of every band.
+
+## Red flags
+
+A left-right mirror (cars from the left side of the photo show up on ego-right)
+is an image-u versus ego-y sign error. IPM gets that from the extrinsic. The
+view transformer gets it from the width flip. If both models mirror the same
+way, the labels are in the wrong frame. If only IPM mirrors, the ray math is
+wrong. If only the view transformer mirrors, the flip is wrong.
+
+A 90° rotation, or a blob that sits behind the ego while the photo shows the
+road ahead, is an x/y swap or a missed ego-from-global. Open
+`outputs/align/alignment.png`. The cyan wedge has to point up the page, over
+the green drivable area that matches the photo.
+
+Vehicle IoU stuck near 0 while the loss falls usually means the head is
+predicting the empty class everywhere, or the cache was built with a different
+visibility floor than the run. A NaN loss is a learning rate or `pos_weight`
+problem; the default vehicle `pos_weight` is 5. Train IoU high and val IoU
+exactly 0 is a split or cache mix-up, not a hard val set. Drivable IoU under
+0.1 after a full run means the map polygons never landed in the ego frame.

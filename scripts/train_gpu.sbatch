@@ -62,4 +62,4 @@ else
   echo "Could not submit the successor. This chunk will still train. Resubmit scripts/train_gpu.sbatch after it exits." >&2
 fi
 
-python train.py --config configs/default.yaml
+python train.py --config "${LSS_CONFIG:-configs/default.yaml}"

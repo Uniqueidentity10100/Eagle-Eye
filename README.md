@@ -163,6 +163,11 @@ Switch `configs/default.yaml` `data.version` from `v1.0-mini` to `v1.0-trainval`
 after the full tables are in place. Map expansion is required for drivable
 targets on either split.
 
+## Phase 2
+
+Phase 2 is the front-camera baseline that later stages have to beat. The grid,
+the label rules, and the commands live in `docs/phase2.md`.
+
 ## Commands
 
 ```bash

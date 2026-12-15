@@ -1,0 +1,45 @@
+# CPU/GPU smoke for the front-camera path. Tiny backbone, no ImageNet download.
+# Use --dummy. The real overfit config is configs/phase2_overfit.yaml.
+seed: 0
+run:
+  name: phase2-debug
+data:
+  root: /scratch/${USER}/nuscenes
+  version: v1.0-mini
+  cameras:
+    - CAM_FRONT
+  image_size: [64, 176]
+  num_workers: 0
+classes:
+  - vehicle
+  - drivable
+bev:
+  x_bound: [-50.0, 50.0, 0.5]
+  y_bound: [-50.0, 50.0, 0.5]
+  d_bound: [4.0, 20.0, 4.0]
+model:
+  kind: ipm
+  backbone: tiny
+  pretrained: false
+  channels: 32
+train:
+  batch_size: 1
+  lr: 0.0003
+  min_lr: 0.000003
+  weight_decay: 0.0
+  epochs: 1
+  warmup_steps: 0
+  amp: true
+  amp_dtype: bf16
+  grad_clip: 1.0
+  pos_weight_vehicle: 5.0
+  vehicle_loss_weight: 1.0
+  drivable_loss_weight: 1.0
+  focal: false
+  focal_gamma: 2.0
+  save_every: 20
+  log_images_every: 0
+  checkpoint_dir: /scratch/${USER}/lss-phase2-debug
+wandb:
+  enabled: false
+  project: lss-nuscenes

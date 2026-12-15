@@ -24,8 +24,12 @@ if str(ROOT) not in sys.path:
 from data.dataset import build_dataloader
 from data.geometry import grid_size
 from models.lss import build_model
+from utils.bev_vis import prediction_panel
 from utils.checkpoint import prepare_checkpoint_dir, restore_checkpoint, save_checkpoint
 from utils.config import load_config
+from utils.loss import BEVLoss
+from utils.metrics import binary_counts, iou_from_counts
+from utils.schedule import cosine_warmup_lr
 from utils.seed import set_seed
 from utils.synthetic import synthetic_batch
 
@@ -48,10 +52,13 @@ def make_scaler(enabled: bool):
     return torch.cuda.amp.GradScaler(enabled=enabled)
 
 
-def autocast(enabled: bool):
+def autocast(enabled: bool, dtype: torch.dtype | None = None):
     if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
-        return torch.amp.autocast(device_type="cuda", enabled=enabled)
-    return torch.cuda.amp.autocast(enabled=enabled)
+        kwargs = {"device_type": "cuda", "enabled": enabled}
+        if dtype is not None:
+            kwargs["dtype"] = dtype
+        return torch.amp.autocast(**kwargs)
+    return torch.cuda.amp.autocast(enabled=enabled, dtype=dtype or torch.float16)
 
 
 def maybe_wandb(cfg: dict, dummy: bool):
@@ -67,22 +74,59 @@ def maybe_wandb(cfg: dict, dummy: bool):
     return wandb.init(project=cfg["wandb"]["project"], config=cfg, resume="allow")
 
 
-def run_step(model, optimizer, scaler, batch, device, amp: bool) -> torch.Tensor:
+def run_step(
+    model,
+    optimizer,
+    scaler,
+    batch,
+    device,
+    amp: bool,
+    criterion=None,
+    grad_clip: float | None = None,
+    amp_dtype: torch.dtype | None = None,
+):
     images, intrinsics, extrinsics, target = batch
     images = images.to(device, non_blocking=True)
     intrinsics = intrinsics.to(device, non_blocking=True)
     extrinsics = extrinsics.to(device, non_blocking=True)
     target = target.to(device, non_blocking=True)
     optimizer.zero_grad(set_to_none=True)
-    with autocast(amp):
+    with autocast(amp, amp_dtype):
         logits = model(images, intrinsics, extrinsics)
-        loss = F.binary_cross_entropy_with_logits(logits, target)
+        if criterion is None:
+            loss = F.binary_cross_entropy_with_logits(logits, target)
+        else:
+            loss = criterion(logits, target)
     if not torch.isfinite(loss):
         raise RuntimeError("non-finite loss")
     scaler.scale(loss).backward()
+    if grad_clip is not None and grad_clip > 0:
+        if scaler.is_enabled():
+            scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
     scaler.step(optimizer)
     scaler.update()
-    return loss.detach()
+    return loss.detach(), logits.detach()
+
+
+def apply_schedule(optimizer, step: int, total_steps: int, warmup_steps: int, base_lr: float, min_lr: float) -> float:
+    lr = cosine_warmup_lr(step, total_steps, warmup_steps, base_lr, min_lr)
+    for group in optimizer.param_groups:
+        group["lr"] = lr
+    return lr
+
+
+def log_prediction(run, step: int, every: int, images, target, logits) -> None:
+    if run is None or every <= 0 or step % every != 0:
+        return
+    panel = prediction_panel(
+        images[0, 0].detach().float().cpu().numpy(),
+        target[0].detach().float().cpu().numpy(),
+        logits[0].detach().float().cpu().numpy(),
+    )
+    import wandb
+
+    run.log({"bev_prediction": wandb.Image(panel), "step": step}, commit=False)
 
 
 def main() -> None:
@@ -98,8 +142,33 @@ def main() -> None:
     log.info("device %s amp %s", device, amp)
 
     model = build_model(cfg).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg["train"]["lr"]))
-    scaler = make_scaler(amp)
+    kind = str(cfg.get("model", {}).get("kind", "lss"))
+    front = kind in ("ipm", "view_transform")
+    weight_decay = float(cfg["train"].get("weight_decay", 0.01))
+    optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg["train"]["lr"]), weight_decay=weight_decay)
+    amp_dtype = None
+    criterion = None
+    grad_clip = None
+    if front and str(cfg["train"].get("amp_dtype", "bf16")) == "bf16":
+        amp_dtype = torch.bfloat16
+        # bf16 does not need loss scaling. A fp16 GradScaler would underflow it.
+        scaler = make_scaler(False)
+    else:
+        scaler = make_scaler(amp)
+    if front:
+        criterion = BEVLoss(
+            pos_weight_vehicle=float(cfg["train"].get("pos_weight_vehicle", 5.0)),
+            vehicle_weight=float(cfg["train"].get("vehicle_loss_weight", 1.0)),
+            drivable_weight=float(cfg["train"].get("drivable_loss_weight", 1.0)),
+            focal=bool(cfg["train"].get("focal", False)),
+            focal_gamma=float(cfg["train"].get("focal_gamma", 2.0)),
+        ).to(device)
+        grad_clip = float(cfg["train"].get("grad_clip", 1.0))
+    base_lr = float(cfg["train"]["lr"])
+    min_lr = float(cfg["train"].get("min_lr", base_lr * 0.01))
+    warmup_steps = int(cfg["train"].get("warmup_steps", 0 if not front else 500))
+    log_images_every = int(cfg["train"].get("log_images_every", 0))
+    schedule_total = {"value": None}
     ckpt_dir = prepare_checkpoint_dir(cfg["train"]["checkpoint_dir"], ROOT / "outputs" / "checkpoints")
     cfg["train"]["checkpoint_dir"] = str(ckpt_dir)
     last_path = ckpt_dir / "last.pt"
@@ -136,18 +205,38 @@ def main() -> None:
             if args.steps < 1:
                 raise ValueError("--steps must be positive")
             model.train()
+            schedule_total["value"] = args.steps
             for _ in range(args.steps):
-                loss = run_step(
+                current_lr = base_lr
+                if front:
+                    current_lr = apply_schedule(
+                        optimizer, progress["step"], schedule_total["value"], warmup_steps, base_lr, min_lr
+                    )
+                batch = synthetic_batch(cfg, device)
+                loss, logits = run_step(
                     model,
                     optimizer,
                     scaler,
-                    synthetic_batch(cfg, device),
+                    batch,
                     device,
                     amp,
+                    criterion,
+                    grad_clip,
+                    amp_dtype,
                 )
-                log.info("dummy step %d loss %.6f", progress["step"], float(loss))
+                if front:
+                    log.info("dummy step %d loss %.6f lr %.6g", progress["step"], float(loss), current_lr)
+                else:
+                    log.info("dummy step %d loss %.6f", progress["step"], float(loss))
                 if run is not None:
-                    run.log({"loss": float(loss), "step": progress["step"]})
+                    payload = {"loss": float(loss), "step": progress["step"], "lr": current_lr}
+                    if front:
+                        scores = binary_counts(logits, batch[3].to(device))
+                        iou = iou_from_counts(*scores)
+                        payload["vehicle_iou"] = float(iou[0])
+                        payload["drivable_iou"] = float(iou[1])
+                        log_prediction(run, progress["step"], log_images_every, batch[0], batch[3], logits)
+                    run.log(payload)
                 progress["step"] += 1
                 # Synthetic steps must not skip real batches on a later resume.
                 progress["batch_in_epoch"] = 0
@@ -161,20 +250,39 @@ def main() -> None:
             generator.manual_seed(int(cfg["seed"]) + epoch)
             loader = build_dataloader(cfg, "train", shuffle=True, generator=generator)
             skip = progress["batch_in_epoch"] if epoch == progress["epoch"] else 0
+            if front and schedule_total["value"] is None:
+                schedule_total["value"] = max(1, int(cfg["train"]["epochs"]) * len(loader))
             model.train()
             for batch_idx, batch in enumerate(tqdm(loader, desc=f"epoch {epoch}")):
                 if batch_idx < skip:
                     continue
+                current_lr = base_lr
+                if front:
+                    current_lr = apply_schedule(
+                        optimizer, progress["step"], schedule_total["value"], warmup_steps, base_lr, min_lr
+                    )
                 batch_tensors = (
                     batch["images"],
                     batch["intrinsics"],
                     batch["extrinsics"],
                     batch["target"],
                 )
-                loss = run_step(model, optimizer, scaler, batch_tensors, device, amp)
-                log.info("epoch %d step %d loss %.6f", epoch, progress["step"], float(loss))
+                loss, logits = run_step(
+                    model, optimizer, scaler, batch_tensors, device, amp, criterion, grad_clip, amp_dtype
+                )
+                message = "epoch %d step %d loss %.6f"
+                values = [epoch, progress["step"], float(loss)]
+                payload = {"loss": float(loss), "step": progress["step"], "epoch": epoch, "lr": current_lr}
+                if front:
+                    scores = iou_from_counts(*binary_counts(logits, batch_tensors[3].to(device)))
+                    payload["vehicle_iou"] = float(scores[0])
+                    payload["drivable_iou"] = float(scores[1])
+                    message += " vehicle_iou %.4f drivable_iou %.4f lr %.6g"
+                    values.extend([float(scores[0]), float(scores[1]), current_lr])
+                    log_prediction(run, progress["step"], log_images_every, batch_tensors[0], batch_tensors[3], logits)
+                log.info(message, *values)
                 if run is not None:
-                    run.log({"loss": float(loss), "step": progress["step"], "epoch": epoch})
+                    run.log(payload)
                 progress["step"] += 1
                 progress["batch_in_epoch"] = batch_idx + 1
                 progress["epoch"] = epoch

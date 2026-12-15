@@ -1,0 +1,59 @@
+# Overfit a handful of v1.0-mini keyframes. This proves labels, IPM, and the
+# optimizer talk to each other before the full trainval run. Same grid and
+# label spec as configs/phase2_front.yaml. The image is smaller so a short
+# GPU job can memorize four samples.
+seed: 0
+run:
+  name: phase2-overfit-ipm
+data:
+  root: /scratch/${USER}/nuscenes
+  version: v1.0-mini
+  cameras:
+    - CAM_FRONT
+  image_size: [128, 352]
+  num_workers: 0
+  max_samples: 4
+classes:
+  - vehicle
+  - drivable
+labels:
+  cache_dir: /scratch/${USER}/lss-bev-cache
+  min_visibility: 2
+  categories:
+    - vehicle.car
+    - vehicle.truck
+    - vehicle.bus
+    - vehicle.trailer
+    - vehicle.construction
+bev:
+  x_bound: [-50.0, 50.0, 0.5]
+  y_bound: [-50.0, 50.0, 0.5]
+  d_bound: [1.0, 45.0, 1.0]
+model:
+  kind: ipm
+  backbone: resnet18
+  pretrained: true
+  channels: 64
+augment:
+  enabled: false
+train:
+  batch_size: 2
+  lr: 0.0003
+  min_lr: 0.000003
+  weight_decay: 0.0
+  epochs: 40
+  warmup_steps: 10
+  amp: true
+  amp_dtype: bf16
+  grad_clip: 1.0
+  pos_weight_vehicle: 5.0
+  vehicle_loss_weight: 1.0
+  drivable_loss_weight: 1.0
+  focal: false
+  focal_gamma: 2.0
+  save_every: 20
+  log_images_every: 20
+  checkpoint_dir: /scratch/${USER}/lss-phase2-overfit
+wandb:
+  enabled: false
+  project: lss-nuscenes

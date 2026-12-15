@@ -1,0 +1,242 @@
+"""Phase 2 geometry, losses, and front-camera forwards. No nuScenes files."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from data.augment import update_intrinsic_for_crop
+from data.cache import assert_meta, label_spec, load_target, save_target, write_meta
+from data.targets import annotation_kept, category_allowed
+from models.front import FrontBaseline
+from models.ipm import ipm_sample, pixels_to_ground
+from utils.config import load_config
+from utils.loss import BEVLoss
+from utils.metrics import distance_masks
+from utils.results import write_results
+from utils.scene import scene_tags
+from utils.schedule import cosine_warmup_lr
+
+ROOT = Path(__file__).resolve().parents[1]
+BOUNDS = (-50.0, 50.0, 0.5)
+
+
+def _front_pose(height: float = 1.5) -> torch.Tensor:
+    """Camera at (0, 0, height). OpenCV +z is ego +x, +x is ego -y, +y is ego -z."""
+    pose = torch.tensor(
+        [
+            [0.0, 0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype=torch.float32,
+    )
+    pose[2, 3] = height
+    return pose
+
+
+def _intrinsic() -> torch.Tensor:
+    return torch.tensor(
+        [[100.0, 0.0, 50.0], [0.0, 100.0, 40.0], [0.0, 0.0, 1.0]],
+        dtype=torch.float32,
+    )
+
+
+def test_vehicle_categories_skip_bikes_and_prefix_traps():
+    assert category_allowed("vehicle.car", ("vehicle.car",))
+    assert category_allowed("vehicle.bus.rigid", ("vehicle.bus",))
+    assert not category_allowed("vehicle.cart", ("vehicle.car",))
+    assert not category_allowed("vehicle.motorcycle", ("vehicle.car", "vehicle.bus"))
+    kept = {"category_name": "vehicle.car", "visibility_token": "2"}
+    hidden = {"category_name": "vehicle.car", "visibility_token": "1"}
+    bike = {"category_name": "vehicle.bicycle", "visibility_token": "4"}
+    assert annotation_kept(kept, ("vehicle.car",), 2)
+    assert not annotation_kept(hidden, ("vehicle.car",), 2)
+    assert annotation_kept(hidden, ("vehicle.car",), 1)
+    assert not annotation_kept(bike, ("vehicle.car",), 1)
+
+
+def test_crop_updates_principal_point_and_focal_length():
+    intrinsic = np.array([[100.0, 0.0, 50.0], [0.0, 100.0, 40.0], [0.0, 0.0, 1.0]])
+    updated = update_intrinsic_for_crop(intrinsic, left=10, top=5, crop_w=20, crop_h=20, dst_w=40, dst_h=40)
+    np.testing.assert_allclose(updated[0, 0], 200.0)
+    np.testing.assert_allclose(updated[0, 2], 80.0)
+    np.testing.assert_allclose(updated[1, 1], 200.0)
+    np.testing.assert_allclose(updated[1, 2], 70.0)
+
+
+def test_ground_hit_is_in_front_and_image_right_is_ego_right():
+    pose = _front_pose()
+    intrinsic = _intrinsic()
+    right, right_ok = pixels_to_ground(torch.tensor([[75.0, 60.0]]), intrinsic, pose)
+    left, left_ok = pixels_to_ground(torch.tensor([[25.0, 60.0]]), intrinsic, pose)
+    assert bool(right_ok[0]) and bool(left_ok[0])
+    torch.testing.assert_close(right[0], torch.tensor([7.5, -1.875]))
+    torch.testing.assert_close(left[0], torch.tensor([7.5, 1.875]))
+    assert float(right[0, 0]) > 0.0 and float(right[0, 1]) < 0.0
+    assert float(left[0, 1]) > 0.0
+
+
+def test_ipm_scatters_that_hit_into_the_front_right_cell():
+    pose = _front_pose().unsqueeze(0)
+    intrinsic = _intrinsic().unsqueeze(0)
+    features = torch.zeros(1, 1, 2, 2)
+    features[0, 0, 1, 1] = 4.0
+    bev = ipm_sample(features, intrinsic, pose, (80, 100), BOUNDS, BOUNDS)
+    assert bev.shape == (1, 1, 200, 200)
+    assert float(bev[0, 0, 115, 96]) == 4.0
+    assert float(bev.sum()) == 4.0
+
+
+def test_distance_bands_split_near_and_far_cells():
+    masks = distance_masks(BOUNDS, BOUNDS)
+    assert bool(masks["0-20"][100, 100])
+    assert not bool(masks["35-50"][100, 100])
+    assert bool(masks["35-50"][199, 100])
+    assert not bool(masks["0-20"][199, 100])
+
+
+def test_scene_tags_and_schedule():
+    tags = scene_tags("Night, rain, downtown")
+    assert tags == {"day": False, "night": True, "rain": True}
+    assert scene_tags("Daytime, clear")["day"]
+    assert cosine_warmup_lr(0, 100, 10, 1.0, 0.0) == 0.1
+    assert cosine_warmup_lr(99, 100, 10, 1.0, 0.0) < 0.1
+
+
+def test_loss_pos_weight_and_focal_change_the_value():
+    logits = torch.zeros(1, 2, 4, 4)
+    target = torch.zeros(1, 2, 4, 4)
+    target[:, 0, 0, 0] = 1.0
+    plain = BEVLoss(pos_weight_vehicle=1.0, focal=False)
+    heavy = BEVLoss(pos_weight_vehicle=5.0, focal=False)
+    focal = BEVLoss(pos_weight_vehicle=5.0, focal=True, focal_gamma=2.0)
+    assert float(heavy(logits, target)) > float(plain(logits, target))
+    assert float(focal(logits, target)) != float(heavy(logits, target))
+    assert torch.isfinite(focal(logits, target))
+
+
+def test_front_models_match_the_grid_and_train_a_step():
+    torch.manual_seed(0)
+    for variant in ("ipm", "view_transform"):
+        model = FrontBaseline(
+            variant=variant,
+            backbone="tiny",
+            pretrained=False,
+            channels=16,
+            image_hw=(64, 176),
+        )
+        model.train()
+        images = torch.randn(2, 1, 3, 64, 176)
+        intrinsics = torch.zeros(2, 1, 3, 3)
+        intrinsics[:, :, 0, 0] = 80
+        intrinsics[:, :, 1, 1] = 80
+        intrinsics[:, :, 0, 2] = 88
+        intrinsics[:, :, 1, 2] = 32
+        intrinsics[:, :, 2, 2] = 1
+        extrinsics = _front_pose().view(1, 1, 4, 4).expand(2, 1, 4, 4).contiguous()
+        logits = model(images, intrinsics, extrinsics)
+        assert logits.shape == (2, 2, 200, 200)
+        logits.sum().backward()
+        assert model.decoder.net[-1].weight.grad is not None
+        model.zero_grad(set_to_none=True)
+
+
+def test_resnet18_and_efficientnet_stride_without_downloading_weights():
+    pytest = __import__("pytest")
+    pytest.importorskip("torchvision")
+    from models.encoder import Encoder
+
+    for name in ("resnet18", "efficientnet_b0"):
+        encoder = Encoder(name, out_channels=8, pretrained=False)
+        features = encoder(torch.zeros(1, 3, 128, 352))
+        assert features.shape[-2] == 128 // encoder.stride
+        assert features.shape[-1] == 352 // encoder.stride
+        assert encoder.stride == 8
+
+
+def test_phase2_config_is_front_only_and_debug_stays_six_cameras():
+    phase2 = load_config(ROOT / "configs" / "phase2_front.yaml")
+    view = load_config(ROOT / "configs" / "phase2_view.yaml")
+    debug = load_config(ROOT / "configs" / "debug.yaml")
+    assert phase2["data"]["cameras"] == ["CAM_FRONT"]
+    assert phase2["model"]["kind"] == "ipm"
+    assert view["model"]["kind"] == "view_transform"
+    assert phase2["labels"]["categories"] == view["labels"]["categories"]
+    assert phase2["bev"] == view["bev"]
+    assert len(debug["data"]["cameras"]) == 6
+    assert debug["labels"]["min_visibility"] == 2
+
+
+def test_cache_roundtrip_refuses_a_different_spec(tmp_path):
+    target = np.zeros((2, 200, 200), dtype=np.float32)
+    target[0, 10, 10] = 1
+    spec = label_spec("v1.0-mini", "train", BOUNDS, BOUNDS, ("vehicle.car",), 2)
+    write_meta(str(tmp_path), spec)
+    save_target(str(tmp_path), "v1.0-mini", "train", "tok", target)
+    loaded = load_target(str(tmp_path), "v1.0-mini", "train", "tok")
+    assert loaded.shape == (2, 200, 200)
+    assert loaded[0, 10, 10] == 1.0
+    assert_meta(str(tmp_path), spec)
+    other = dict(spec)
+    other["min_visibility"] = 1
+    try:
+        assert_meta(str(tmp_path), other)
+    except RuntimeError as exc:
+        assert "does not match" in str(exc)
+    else:
+        raise AssertionError("mismatched cache spec was accepted")
+
+
+def test_results_table_appends_a_row(tmp_path):
+    payload = {
+        "when": "2026-12-14 21:00:00 EST",
+        "run": "phase2-ipm",
+        "model": "ipm",
+        "split": "v1.0-mini/val",
+        "iou_0.5": {"vehicle": 0.2, "drivable": 0.5},
+        "best_threshold": {
+            "vehicle": {"threshold": 0.4, "iou": 0.22},
+            "drivable": {"threshold": 0.5, "iou": 0.5},
+        },
+        "distance_iou_0.5": {
+            "0-20": {"vehicle": 0.3, "drivable": 0.6},
+            "20-35": {"vehicle": 0.2, "drivable": 0.4},
+            "35-50": {"vehicle": 0.1, "drivable": 0.2},
+        },
+    }
+    json_path, table = write_results(tmp_path, payload)
+    assert json_path.is_file()
+    text = table.read_text()
+    assert "phase2-ipm" in text
+    assert text.count("phase2-ipm") == 1
+
+
+def test_dummy_front_step_runs(tmp_path):
+    env = os.environ.copy()
+    env["CHECKPOINT_DIR"] = str(tmp_path)
+    subprocess.check_call(
+        [
+            sys.executable,
+            "train.py",
+            "--config",
+            "configs/phase2_debug.yaml",
+            "--dummy",
+            "--steps",
+            "1",
+            "--no-resume",
+        ],
+        cwd=ROOT,
+        env=env,
+    )
+    subprocess.check_call(
+        [sys.executable, "eval.py", "--config", "configs/phase2_debug.yaml", "--dummy"],
+        cwd=ROOT,
+        env=env,
+    )

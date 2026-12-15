@@ -14,7 +14,13 @@ def synthetic_batch(cfg: dict, device: torch.device) -> tuple[torch.Tensor, torc
     cameras = len(cfg["data"]["cameras"])
     images = torch.randn(batch, cameras, 3, height, width, device=device)
     intrinsics = default_intrinsics(batch, cameras, height, width, device, images.dtype)
-    extrinsics = default_extrinsics(batch, cameras, device, images.dtype)
+    # Default extrinsics are defined for the six surround cameras. A front-only
+    # batch uses the first of those, which is CAM_FRONT (yaw 0).
+    extrinsics = default_extrinsics(batch, 6, device, images.dtype)
+    if cameras == 1:
+        extrinsics = extrinsics[:, :1]
+    elif cameras != 6:
+        raise ValueError(f"synthetic batches support 1 or 6 cameras, got {cameras}")
     rows, cols = grid_size(cfg["bev"]["x_bound"], cfg["bev"]["y_bound"])
     target = torch.zeros(batch, 2, rows, cols, device=device)
     row0, row1 = rows // 2 - 8, rows // 2 + 8
