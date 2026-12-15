@@ -1,12 +1,16 @@
 """Small RGB panels of a camera frame next to BEV ground truth and a prediction.
 
-The BEV arrays are flipped so ego forward is up, matching tools/visualize.py.
-Red is vehicle, green is drivable.
+Stored BEV arrays keep row 0 behind the ego and column 0 on ego-right, because
+column index grows with ego +y (left). Display flips both axes so the picture
+matches the camera: forward is up, and ego left is image left. Red is vehicle,
+green is drivable. The npz labels are not flipped.
 """
 
 from __future__ import annotations
 
 import numpy as np
+
+from data.geometry import grid_size
 
 
 def _chw_to_hwc(image: np.ndarray) -> np.ndarray:
@@ -14,10 +18,28 @@ def _chw_to_hwc(image: np.ndarray) -> np.ndarray:
     return np.clip(array, 0.0, 1.0)
 
 
+def display_bev(grid: np.ndarray) -> np.ndarray:
+    """Flip one BEV map so forward is up and ego left is image left."""
+    return np.fliplr(np.flipud(np.asarray(grid)))
+
+
+def ego_xy_to_display(xy: np.ndarray, x_bound, y_bound) -> np.ndarray:
+    """Ego (x forward, y left) points to imshow pixels, matching display_bev."""
+    points = np.asarray(xy, dtype=np.float64)
+    x_min, _, dx = (float(value) for value in x_bound)
+    y_min, _, dy = (float(value) for value in y_bound)
+    rows, cols = grid_size(x_bound, y_bound)
+    col = (points[..., 1] - y_min) / dy
+    row = (points[..., 0] - x_min) / dx
+    display_col = (cols - 1) - col
+    display_row = (rows - 1) - row
+    return np.stack([display_col, display_row], axis=-1)
+
+
 def bev_color(target: np.ndarray) -> np.ndarray:
-    """(2, H, W) probabilities or labels → RGB with forward up."""
-    vehicle = np.flipud(np.asarray(target[0], dtype=np.float32))
-    drivable = np.flipud(np.asarray(target[1], dtype=np.float32))
+    """(2, H, W) probabilities or labels → RGB with forward up and ego left on the left."""
+    vehicle = display_bev(target[0]).astype(np.float32)
+    drivable = display_bev(target[1]).astype(np.float32)
     rgb = np.zeros((*vehicle.shape, 3), dtype=np.float32)
     rgb[..., 1] = np.clip(drivable, 0.0, 1.0)
     rgb[..., 0] = np.maximum(rgb[..., 0], np.clip(vehicle, 0.0, 1.0))

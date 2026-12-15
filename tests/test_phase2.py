@@ -15,6 +15,7 @@ from data.cache import assert_meta, label_spec, load_target, save_target, write_
 from data.targets import annotation_kept, category_allowed
 from models.front import FrontBaseline
 from models.ipm import ipm_sample, pixels_to_ground
+from utils.bev_vis import bev_color, ego_xy_to_display
 from utils.config import load_config
 from utils.loss import BEVLoss
 from utils.metrics import distance_masks
@@ -81,6 +82,26 @@ def test_ground_hit_is_in_front_and_image_right_is_ego_right():
     torch.testing.assert_close(left[0], torch.tensor([7.5, 1.875]))
     assert float(right[0, 0]) > 0.0 and float(right[0, 1]) < 0.0
     assert float(left[0, 1]) > 0.0
+
+
+def test_display_puts_forward_up_and_ego_left_on_the_left():
+    """The stored grid keeps +y on the high column. The PNG flips that so it matches the camera."""
+    target = np.zeros((2, 200, 200), dtype=np.float32)
+    target[0, 120, 120] = 1.0
+    painted = np.argwhere(bev_color(target)[..., 0] > 0.5)
+    assert painted[:, 0].mean() < 100
+    assert painted[:, 1].mean() < 100
+    front_left = ego_xy_to_display(np.array([[10.0, 10.0]]), BOUNDS, BOUNDS)
+    front_right = ego_xy_to_display(np.array([[10.0, -10.0]]), BOUNDS, BOUNDS)
+    assert float(front_left[0, 0]) < float(front_right[0, 0])
+    assert float(front_left[0, 1]) < 100
+    pose = _front_pose()
+    intrinsic = _intrinsic()
+    right, _ = pixels_to_ground(torch.tensor([[75.0, 60.0]]), intrinsic, pose)
+    left, _ = pixels_to_ground(torch.tensor([[25.0, 60.0]]), intrinsic, pose)
+    left_px = ego_xy_to_display(left.numpy(), BOUNDS, BOUNDS)
+    right_px = ego_xy_to_display(right.numpy(), BOUNDS, BOUNDS)
+    assert float(left_px[0, 0]) < float(right_px[0, 0])
 
 
 def test_ipm_scatters_that_hit_into_the_front_right_cell():

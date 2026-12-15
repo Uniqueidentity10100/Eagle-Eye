@@ -1,11 +1,12 @@
 """Front camera beside the BEV target, with the ego box and the ground frustum.
 
-Forward is up. The wedge is the front camera's view of z = 0: the left and
-right edges of the image, from the camera mount out to where those rays meet
-the ground. The rectangle at the origin is a schematic ego vehicle
-(4 m long, 1.8 m wide), not a calibrated body mesh. If the wedge opens
-backward, or the road in the photo sits outside it, the extrinsic or the
-BEV axis is wrong.
+The picture has forward up and ego left on the left, matching the photo.
+The wedge is the front camera's view of z = 0: the left and right image
+borders, from the near ground hit out to the edge of the grid. The rectangle
+at the origin is a schematic ego vehicle (4 m long, 1.8 m wide), not a
+calibrated body mesh. If the wedge opens backward, or a vehicle on the left
+of the photo sits on the right of the map, the extrinsic or the BEV axis is
+wrong. The npz itself is not flipped; only this drawing is.
 """
 
 from __future__ import annotations
@@ -26,21 +27,44 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from data.dataset import NuScenesBEVDataset
-from data.geometry import grid_size
 from models.ipm import pixels_to_ground
-from utils.bev_vis import bev_color
+from utils.bev_vis import bev_color, ego_xy_to_display
 from utils.config import load_config
 
 
-def _display_xy(points_xy: np.ndarray, x_bound, y_bound) -> np.ndarray:
-    """Ego xy → imshow x,y after the forward-up flip. x is column, y is row."""
-    x_min, _, dx = (float(value) for value in x_bound)
-    y_min, _, dy = (float(value) for value in y_bound)
-    rows, _cols = grid_size(x_bound, y_bound)
-    col = (points_xy[:, 1] - y_min) / dy
-    row = (points_xy[:, 0] - x_min) / dx
-    display_row = (rows - 1) - row
-    return np.stack([col, display_row], axis=1)
+def _ground_border(
+    u: float,
+    height: int,
+    intrinsic: torch.Tensor,
+    extrinsic: torch.Tensor,
+    x_bound,
+    y_bound,
+) -> np.ndarray:
+    """Ground hits along one image column, from the bottom of the image toward the horizon.
+
+    Sampling stops at the first ray that misses z = 0 or leaves the BEV square,
+    so the polyline is the part of that image edge a person can see on the grid.
+    """
+    steps = 96
+    rows = torch.linspace(float(height - 1), 0.0, steps)
+    cols = torch.full((steps,), float(u))
+    xy, valid = pixels_to_ground(torch.stack((cols, rows), dim=-1), intrinsic, extrinsic)
+    points = xy.detach().cpu().numpy()
+    ok = valid.detach().cpu().numpy()
+    x_min, x_max, _dx = (float(value) for value in x_bound)
+    y_min, y_max, _dy = (float(value) for value in y_bound)
+    kept: list[np.ndarray] = []
+    started = False
+    for point, hit in zip(points, ok):
+        inside = bool(hit) and x_min <= point[0] <= x_max and y_min <= point[1] <= y_max
+        if inside:
+            kept.append(point)
+            started = True
+        elif started:
+            break
+    if not kept:
+        return np.zeros((0, 2), dtype=np.float64)
+    return np.stack(kept, axis=0)
 
 
 def main() -> None:
@@ -78,13 +102,13 @@ def main() -> None:
     intrinsic = sample["intrinsics"][0].numpy()
     extrinsic = sample["extrinsics"][0].numpy()
     height, width = image.shape[:2]
-    # Bottom corners of the image look down at the ground. u is column, v is row.
-    pixels = torch.tensor([[0.0, height - 1.0], [width - 1.0, height - 1.0]], dtype=torch.float32)
-    xy, valid = pixels_to_ground(
-        pixels,
-        torch.from_numpy(intrinsic).float(),
-        torch.from_numpy(extrinsic).float(),
-    )
+    intrinsic_t = torch.from_numpy(intrinsic).float()
+    extrinsic_t = torch.from_numpy(extrinsic).float()
+    x_bound = tuple(cfg["bev"]["x_bound"])
+    y_bound = tuple(cfg["bev"]["y_bound"])
+    # u = 0 is image left, which is ego left once the extrinsic is right.
+    left_edge = _ground_border(0.0, height, intrinsic_t, extrinsic_t, x_bound, y_bound)
+    right_edge = _ground_border(float(width - 1), height, intrinsic_t, extrinsic_t, x_bound, y_bound)
     camera_xy = extrinsic[:2, 3]
     args.output.mkdir(parents=True, exist_ok=True)
     fig, axes = plt.subplots(1, 2, figsize=(12, 6))
@@ -93,21 +117,25 @@ def main() -> None:
     axes[0].axis("off")
     rgb = bev_color(target)
     axes[1].imshow(rgb, origin="upper")
-    x_bound = tuple(cfg["bev"]["x_bound"])
-    y_bound = tuple(cfg["bev"]["y_bound"])
+    rows, cols = rgb.shape[:2]
     ego = np.array(
         [[2.0, 0.9], [2.0, -0.9], [-2.0, -0.9], [-2.0, 0.9], [2.0, 0.9]],
         dtype=np.float64,
     )
-    ego_disp = _display_xy(ego, x_bound, y_bound)
+    ego_disp = ego_xy_to_display(ego, x_bound, y_bound)
     axes[1].plot(ego_disp[:, 0], ego_disp[:, 1], color="white", linewidth=1.5, label="ego")
-    if bool(valid.all()):
-        wedge = np.stack([camera_xy, xy[0].numpy(), xy[1].numpy(), camera_xy], axis=0)
-        wedge_disp = _display_xy(wedge, x_bound, y_bound)
+    if len(left_edge) >= 2 and len(right_edge) >= 2:
+        wedge = np.concatenate(
+            [camera_xy.reshape(1, 2), left_edge, right_edge[::-1], camera_xy.reshape(1, 2)],
+            axis=0,
+        )
+        wedge_disp = ego_xy_to_display(wedge, x_bound, y_bound)
         axes[1].plot(wedge_disp[:, 0], wedge_disp[:, 1], color="cyan", linewidth=1.5, label="frustum")
     else:
         axes[1].set_xlabel("frustum rays missed the ground plane")
-    axes[1].set_title("GT BEV: forward is up\ncyan = front-camera ground wedge")
+    axes[1].set_xlim(-0.5, cols - 0.5)
+    axes[1].set_ylim(rows - 0.5, -0.5)
+    axes[1].set_title("GT BEV: forward is up, ego left is left\ncyan = front-camera ground wedge")
     axes[1].legend(loc="lower right", fontsize=8)
     fig.suptitle(sample["sample_token"])
     fig.tight_layout()

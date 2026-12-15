@@ -8,8 +8,12 @@ the labels, the loss metric, and the training budget stay fixed so a later
 
 The grid is ego-frame at the lidar keyframe. x is forward, y is left, z is up.
 Cells run from −50 m to +50 m at 0.5 m, which is 200×200. Row 0 is behind the
-vehicle. Column 0 is to the right (negative y). The PNG viewers flip the array
-so forward is up.
+vehicle. Column 0 is ego-right (negative y), because the column index grows
+with ego +y. The npz files keep that layout. PNG viewers flip both axes, so
+in the picture forward is up and ego left is on the left, the same way the
+camera photo is arranged. A left-right swap in that picture is a frame bug.
+Flipping the stored labels to "fix" the picture would desynchronize them from
+IPM and from the later 6-camera splat, which bin the same way.
 
 Vehicle channel. Each box is transformed global → ego with the inverse of the
 lidar ego pose, and the bottom face is filled. The classes are nuScenes
@@ -85,10 +89,17 @@ forward over the road that is visible in the photo.
 python tools/visualize_alignment.py --config configs/phase2_overfit.yaml --index 0 --output outputs/align
 ```
 
-Overfit four mini samples. Loss should fall. Vehicle IoU on those samples
-should climb well above the chance level of a random head (often past 0.4,
-drivable past 0.6) within a couple of hundred steps. Augmentation is off here
-on purpose.
+Overfit four mini samples. Loss should fall, and vehicle IoU should climb off
+the floor of a random head. A 200-step run on v1.0-mini (loss about 1.44 → 0.57,
+vehicle IoU about 0.01 → 0.31, drivable IoU about 0.11) is a healthy start:
+vehicle IoU was still rising, and the predictions sat in front of the ego, on
+the same side of the road as the photo. Drivable IoU stays lower here because
+the label covers the whole square, including road behind the car, and IPM only
+writes features where the front camera sees the ground. A prediction behind
+the ego, or on the opposite side from the photo, is the bug. The config needs
+`train.epochs` high enough that `--max-steps 200` is not cut off by the epoch
+cap (four samples and batch size 2 is two steps per epoch). Augmentation is
+off here on purpose.
 
 ```bash
 python train.py --config configs/phase2_overfit.yaml --max-steps 200 --no-resume
