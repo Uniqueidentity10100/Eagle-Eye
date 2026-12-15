@@ -231,6 +231,15 @@ Monitor:
   tail -f outputs/slurm/lss-view-12350.out
 ```
 
+Scratch on Explorer is purged. The launcher prints the conda env, the label
+cache, and both checkpoint directories, and says those paths are not
+permanent. The collect job copies `last.pt`, `best.pt` when it exists, the
+config, and the results into `$HOME/lss-results/<run-name>`. A checkpoint
+over 512 MiB is skipped with a warning. Set `LSS_RESULTS_DIR` to change the
+destination. If a compute node cannot reach `api.wandb.ai`, that job sets
+`WANDB_MODE=offline`. Upload those runs from the login node with
+`bash scripts/sync_wandb.sh`.
+
 `wandb` is on for those two configs (project `lss-nuscenes`). Run `wandb login`
 once on the cluster. The run logs loss, vehicle IoU, drivable IoU, the visible
 wedge IoU, learning rate, and a panel of the camera, the ground truth, and
@@ -238,8 +247,9 @@ the prediction.
 
 ## Training budget
 
-Both full configs use one H200, batch 16, AdamW at `2e-4` (floor `2e-6`),
-500 warmup steps, weight decay `0.01`, and 6 dataloader workers. The host
+Both full configs use one H200, batch 16, AdamW at `2e-4` with a 500-step
+warmup and then cosine decay to `1e-6` over 35,180 steps, weight decay
+`0.01`, and 6 dataloader workers. The host
 side of the training job is 8 CPUs and 64 GB, so two CPUs stay with the main
 process. Workers are persistent, prefetch 2 batches, and pin memory when CUDA
 is available. Labels are the cached npz files, so a step should not be waiting
@@ -279,7 +289,7 @@ Check this about an hour after the first training chunk leaves the queue.
 Warmup is 500 steps, so the hour is past warmup either way.
 
 - Loss is finite and the curve bends down. It should not sit flat and it should not be NaN.
-- Learning rate climbs to `2e-4` over the first 500 steps and stays near there. Cosine has barely moved at a few thousand steps out of 35,180.
+- Learning rate warms up over 500 steps to `2e-4`, then cosine-decays to `1e-6` at step 35,180. In the first hour it is still near `2e-4`, because that decay is spread across the whole run.
 - Vehicle IoU leaves 0. A few percent by the end of the hour is healthy. It will not be near the final 0.15–0.35 band yet.
 - Drivable IoU climbs faster than vehicle IoU.
 - Visible vehicle IoU is at least the full-grid vehicle IoU. The wedge is the part the camera can see.

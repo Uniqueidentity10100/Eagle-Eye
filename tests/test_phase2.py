@@ -317,7 +317,18 @@ def test_phase2_config_is_front_only_and_debug_stays_six_cameras():
     assert phase2["train"]["steps"] == view["train"]["steps"] == 35180
     assert phase2["train"]["epochs"] == view["train"]["epochs"] == 20
     assert phase2["train"]["lr"] == view["train"]["lr"] == 0.0002
+    assert phase2["train"]["min_lr"] == view["train"]["min_lr"] == 0.000001
+    assert phase2["train"]["warmup_steps"] == view["train"]["warmup_steps"] == 500
     assert phase2["data"]["num_workers"] == view["data"]["num_workers"] == 6
+    total = int(phase2["train"]["steps"])
+    warmup = int(phase2["train"]["warmup_steps"])
+    base = float(phase2["train"]["lr"])
+    floor = float(phase2["train"]["min_lr"])
+    assert cosine_warmup_lr(499, total, warmup, base, floor) == base
+    end = cosine_warmup_lr(total - 1, total, warmup, base, floor)
+    assert abs(end - floor) < 1e-9
+    middle = cosine_warmup_lr(warmup + (total - warmup) // 2, total, warmup, base, floor)
+    assert floor < middle < base
 
 
 def test_cache_roundtrip_refuses_a_different_spec(tmp_path):

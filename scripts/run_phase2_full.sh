@@ -282,4 +282,15 @@ if [[ ${#VIEW_IDS[@]} -gt 0 ]]; then
 fi
 echo
 echo "wandb is on for both runs (project lss-nuscenes). Run wandb login once if this account has not."
+echo "If a compute node cannot reach api.wandb.ai, that job logs offline. Upload from this login node:"
+echo "  bash scripts/sync_wandb.sh"
 echo "Job ids are also in outputs/slurm/phase2-jobs.txt"
+echo
+echo "Scratch on Explorer is purged. These paths are not permanent:"
+echo "  conda env          ${CONDA}"
+echo "  label cache        /scratch/${USER}/lss-bev-cache"
+echo "  ipm checkpoints    ${IPM_DIR}"
+echo "  view checkpoints   ${VIEW_DIR}"
+echo "The collect job copies last.pt, best.pt when that file exists, the config, and the results"
+echo "into ${LSS_RESULTS_DIR:-${HOME}/lss-results}/<run-name>."
+echo "A checkpoint larger than ${LSS_CHECKPOINT_COPY_MAX_BYTES:-536870912} bytes is left on scratch with a warning."

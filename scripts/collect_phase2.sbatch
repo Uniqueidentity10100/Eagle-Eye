@@ -32,3 +32,23 @@ python tools/collect_phase2_results.py \
   --ipm "${IPM_EVAL_JSON}" \
   --view "${VIEW_EVAL_JSON}" \
   --output results/results.md
+
+# /scratch is purged. Copy the checkpoints, config, and results off it.
+# A checkpoint over the size limit is skipped with a warning.
+RESULTS_ROOT="${LSS_RESULTS_DIR:-${HOME}/lss-results}"
+MAX_BYTES="${LSS_CHECKPOINT_COPY_MAX_BYTES:-536870912}"
+python tools/archive_phase2.py \
+  --dest-root "${RESULTS_ROOT}" \
+  --checkpoint-dir "$(dirname "${IPM_EVAL_JSON}")" \
+  --config configs/phase2_front.yaml \
+  --json "${IPM_EVAL_JSON}" \
+  --json results/results.md \
+  --max-bytes "${MAX_BYTES}"
+python tools/archive_phase2.py \
+  --dest-root "${RESULTS_ROOT}" \
+  --checkpoint-dir "$(dirname "${VIEW_EVAL_JSON}")" \
+  --config configs/phase2_view.yaml \
+  --json "${VIEW_EVAL_JSON}" \
+  --json results/results.md \
+  --max-bytes "${MAX_BYTES}"
+echo "Persistent copies are under ${RESULTS_ROOT}. Scratch is not permanent."

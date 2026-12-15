@@ -191,6 +191,54 @@ def test_manifest_status_requires_a_matching_spec(tmp_path):
     assert "does not match" in message
 
 
+def test_unreachable_wandb_api_sets_offline(monkeypatch):
+    monkeypatch.delenv("WANDB_MODE", raising=False)
+    from utils.wandb_net import OFFLINE_MESSAGE, apply_wandb_mode
+
+    note = apply_wandb_mode(False)
+    assert note == OFFLINE_MESSAGE
+    assert os.environ["WANDB_MODE"] == "offline"
+    monkeypatch.setenv("WANDB_MODE", "disabled")
+    assert apply_wandb_mode(False) is None
+    assert os.environ["WANDB_MODE"] == "disabled"
+
+
+def test_reachable_wandb_api_leaves_the_mode_unset(monkeypatch):
+    monkeypatch.delenv("WANDB_MODE", raising=False)
+    from utils.wandb_net import apply_wandb_mode
+
+    assert apply_wandb_mode(True) is None
+    assert "WANDB_MODE" not in os.environ
+
+
+def test_archive_copies_small_checkpoints_and_warns_on_the_rest(tmp_path):
+    from tools.archive_phase2 import archive_run
+
+    source = tmp_path / "run"
+    source.mkdir()
+    (source / "last.pt").write_bytes(b"weights")
+    (source / "run.json").write_text('{"seed": 42}\n')
+    huge = source / "best.pt"
+    huge.write_bytes(b"x" * 50)
+    config = tmp_path / "phase2_front.yaml"
+    config.write_text("seed: 42\n")
+    payload = tmp_path / "eval.json"
+    payload.write_text("{}\n")
+    dest = tmp_path / "home" / "phase2-ipm-resnet18"
+    warnings = archive_run(source, dest, config, [payload], max_bytes=16)
+    assert (dest / "last.pt").read_bytes() == b"weights"
+    assert (dest / "phase2_front.yaml").is_file()
+    assert (dest / "eval.json").is_file()
+    assert (dest / "run.json").is_file()
+    assert not (dest / "best.pt").exists()
+    assert any("over the 16 byte copy limit" in warning for warning in warnings)
+    missing = tmp_path / "empty"
+    missing.mkdir()
+    warnings = archive_run(missing, tmp_path / "other", config, [], max_bytes=16)
+    assert any("best.pt" in warning for warning in warnings)
+    assert any("last.pt" in warning for warning in warnings)
+
+
 def test_status_flags_nan_and_a_stalled_chunk():
     progress = {"step": 10, "loss": 0.4}
     chunk = {"step": 4, "slurm_job_id": "9"}
@@ -220,5 +268,9 @@ def test_launcher_and_status_scripts_parse():
         "scripts/finalize_phase2_cache.sbatch",
         "scripts/collect_phase2.sbatch",
         "scripts/eval_phase2.sbatch",
+        "scripts/sync_wandb.sh",
     ):
         subprocess.check_call(["bash", "-n", name], cwd=ROOT)
+    assert "purged" in launcher
+    assert "sync_wandb.sh" in launcher
+    assert "WANDB_MODE=offline" in train_script

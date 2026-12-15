@@ -46,11 +46,11 @@ augment:
   crop_scale: [0.85, 1.0]
 train:
   # One H200. Batch 16 fills the GPU without crowding the 64G host allocation.
-  # The learning rate stays 2e-4: the backbone batch-norm is frozen, so this is
-  # a fine-tune and does not scale up with the batch.
+  # Base rate 2e-4 is not scaled with the batch: backbone batch-norm is frozen.
+  # 500 warmup steps, then cosine decay to min_lr over train.steps.
   batch_size: 16
   lr: 0.0002
-  min_lr: 0.000002
+  min_lr: 0.000001
   weight_decay: 0.01
   # 28130 train keyframes / 16 = 1759 steps per epoch. 20 epochs = 35180 steps.
   # The chain stops at `steps`, or when the epoch loop ends if the split is shorter.

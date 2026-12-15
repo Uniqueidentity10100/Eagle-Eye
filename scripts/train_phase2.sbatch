@@ -43,6 +43,20 @@ export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
 export LSS_CONFIG="${LSS_CONFIG:-configs/phase2_front.yaml}"
 mkdir -p "${CHECKPOINT_DIR}" "${TORCH_HOME}" outputs/slurm
 
+# Compute nodes often cannot reach the wandb API. Offline runs are written
+# under ${CHECKPOINT_DIR}/wandb. Upload them from the login node with
+# bash scripts/sync_wandb.sh.
+export WANDB_DIR="${CHECKPOINT_DIR}"
+if [[ "${WANDB_MODE:-}" != "offline" && "${WANDB_MODE:-}" != "disabled" && "${WANDB_MODE:-}" != "dryrun" ]]; then
+  if python -c 'import socket; socket.create_connection(("api.wandb.ai", 443), 5)'; then
+    echo "api.wandb.ai is reachable. wandb will log online."
+  else
+    echo "api.wandb.ai is not reachable from this compute node. Setting WANDB_MODE=offline."
+    echo "Upload the offline run from the login node: bash scripts/sync_wandb.sh"
+    export WANDB_MODE=offline
+  fi
+fi
+
 # The launcher writes every chunk id before the first one starts. On a real
 # failure, cancel the chunks that were queued after this job so they do not
 # start. A walltime (exit 2) does not call this; those chunks have to resume.

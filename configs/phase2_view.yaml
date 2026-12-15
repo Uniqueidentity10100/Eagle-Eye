@@ -39,7 +39,7 @@ augment:
 train:
   batch_size: 16
   lr: 0.0002
-  min_lr: 0.000002
+  min_lr: 0.000001
   weight_decay: 0.01
   steps: 35180
   epochs: 20

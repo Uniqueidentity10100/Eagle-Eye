@@ -73,6 +73,11 @@ def autocast(enabled: bool, dtype: torch.dtype | None = None):
 def maybe_wandb(cfg: dict, dummy: bool):
     if dummy or not cfg["wandb"]["enabled"]:
         return None
+    from utils.wandb_net import ensure_wandb_mode
+
+    note = ensure_wandb_mode()
+    if note:
+        log.warning("%s", note)
     try:
         import wandb
     except ImportError as exc:
