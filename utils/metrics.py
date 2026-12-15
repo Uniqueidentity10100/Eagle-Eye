@@ -11,15 +11,26 @@ def binary_counts(
     threshold: float = 0.5,
     mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Intersection and union per class. mask (H, W) drops cells outside a distance band."""
+    """Intersection and union per class.
+
+    mask is (H, W) or (B, H, W). A (B, H, W) mask is applied per sample and
+    broadcasts over classes. Cells outside the mask are ignored.
+    """
     if logits.shape != target.shape:
         raise ValueError(f"logits {tuple(logits.shape)} and target {tuple(target.shape)} differ")
     prediction = torch.sigmoid(logits.detach().float()) >= threshold
     ground_truth = target.detach().float() >= 0.5
     if mask is not None:
         spatial = mask.to(device=prediction.device, dtype=torch.bool)
-        if spatial.shape != prediction.shape[-2:]:
-            raise ValueError(f"mask {tuple(spatial.shape)} does not match grid {tuple(prediction.shape[-2:])}")
+        grid = prediction.shape[-2:]
+        if spatial.shape == grid:
+            spatial = spatial.view(1, 1, *grid)
+        elif spatial.shape == (prediction.shape[0], *grid):
+            spatial = spatial.unsqueeze(1)
+        else:
+            raise ValueError(
+                f"mask {tuple(spatial.shape)} does not match grid {grid} or batch {prediction.shape[0]}"
+            )
         prediction = prediction & spatial
         ground_truth = ground_truth & spatial
     intersection = (prediction & ground_truth).flatten(2).sum(dim=(0, 2)).to(torch.float64)

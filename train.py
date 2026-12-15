@@ -32,6 +32,7 @@ from utils.metrics import binary_counts, iou_from_counts
 from utils.schedule import cosine_warmup_lr
 from utils.seed import set_seed
 from utils.synthetic import synthetic_batch
+from utils.visibility import frustum_mask
 
 log = logging.getLogger("train")
 
@@ -277,8 +278,28 @@ def main() -> None:
                     scores = iou_from_counts(*binary_counts(logits, batch_tensors[3].to(device)))
                     payload["vehicle_iou"] = float(scores[0])
                     payload["drivable_iou"] = float(scores[1])
-                    message += " vehicle_iou %.4f drivable_iou %.4f lr %.6g"
-                    values.extend([float(scores[0]), float(scores[1]), current_lr])
+                    visible = frustum_mask(
+                        batch_tensors[1][:, 0].to(device),
+                        batch_tensors[2][:, 0].to(device),
+                        (int(batch_tensors[0].shape[-2]), int(batch_tensors[0].shape[-1])),
+                        cfg["bev"]["x_bound"],
+                        cfg["bev"]["y_bound"],
+                    )
+                    visible_scores = iou_from_counts(
+                        *binary_counts(logits, batch_tensors[3].to(device), mask=visible)
+                    )
+                    payload["vehicle_iou_visible"] = float(visible_scores[0])
+                    payload["drivable_iou_visible"] = float(visible_scores[1])
+                    message += " vehicle_iou %.4f drivable_iou %.4f visible_v %.4f visible_d %.4f lr %.6g"
+                    values.extend(
+                        [
+                            float(scores[0]),
+                            float(scores[1]),
+                            float(visible_scores[0]),
+                            float(visible_scores[1]),
+                            current_lr,
+                        ]
+                    )
                     log_prediction(run, progress["step"], log_images_every, batch_tensors[0], batch_tensors[3], logits)
                 log.info(message, *values)
                 if run is not None:
@@ -296,8 +317,11 @@ def main() -> None:
             progress["epoch"] = epoch + 1
             progress["batch_in_epoch"] = 0
             save_checkpoint(last_path, model, optimizer, scaler, progress, cfg)
-            epoch_path = ckpt_dir / f"epoch_{epoch:03d}.pt"
-            save_checkpoint(epoch_path, model, optimizer, scaler, progress, cfg)
+            # A 1000-epoch overfit writes one file per epoch. Full runs keep them;
+            # overfit configs set save_epochs: false and rely on last.pt.
+            if bool(cfg["train"].get("save_epochs", True)):
+                epoch_path = ckpt_dir / f"epoch_{epoch:03d}.pt"
+                save_checkpoint(epoch_path, model, optimizer, scaler, progress, cfg)
     finally:
         if run is not None:
             run.finish()

@@ -105,6 +105,44 @@ off here on purpose.
 python train.py --config configs/phase2_overfit.yaml --max-steps 200 --no-resume
 ```
 
+Memorization check, both baselines, 2000 steps. Four samples and batch size 2
+is two steps per epoch, and `train.epochs` is 1000 so the cap is not hit first.
+Overfit configs set `save_epochs: false` so a 1000-epoch run keeps `last.pt`
+instead of one checkpoint per epoch. IoU below is every one of the four
+samples, threshold 0.5. Full-grid is the headline. Visible is the ground wedge.
+
+```bash
+python train.py --config configs/phase2_overfit.yaml --max-steps 2000 --no-resume
+python train.py --config configs/phase2_overfit_view.yaml --max-steps 2000 --no-resume
+```
+
+The view transformer clears the 0.8 vehicle target. At step 2000, `model.eval()`
+(the mode `eval.py` uses) scores vehicle 0.840 and drivable 0.939 on the full
+grid, and vehicle 0.820 and drivable 0.961 inside the wedge. The training log
+is higher, vehicle 0.997 and drivable 0.998, visible vehicle 1.000 and visible
+drivable 1.000, because ResNet-18 batch-norm uses the current batch of two
+images while that log line is written. Running statistics from those batches
+do not reproduce the fit exactly.
+
+IPM does not clear 0.8, and more steps will not. From about step 200 the loss
+stays near 0.56. That plateau starts while the learning rate is still about
+3e-4, and the all-four score is unchanged at step 2000. Train mode sits on
+the decoder's footprint: vehicle 0.277, drivable 0.110, visible vehicle
+0.308, visible drivable 0.246. Stride-8 rays
+hit about 187 ground cells. Two 3×3 layers reach a 5×5 around each hit, which
+covers 394 of 1417 vehicle cells (0.278) and 323 of 1045 vehicle cells inside
+the wedge (0.309). `model.eval()` on this checkpoint drops vehicle IoU to
+0.002, same batch-norm gap as above, on a fit that was already at the ceiling.
+
+A front camera also cannot see the whole label. On these four frames, 1045 of
+1417 vehicle cells and 11312 of 27902 drivable cells lie in the wedge. A
+prediction that is perfect inside the wedge and empty outside therefore tops
+out at full-grid vehicle IoU 0.737 and drivable IoU 0.405. Full-grid vehicle
+IoU of 0.8 here means memorizing vehicles the photo does not contain. The view
+transformer can write every BEV cell, so it can do that. IPM cannot. That is
+why the view run is the check that the labels, the loss, and the grid are
+fittable, and why the `.npz` layout stays as it is.
+
 A one-step smoke that does not download ImageNet weights:
 
 ```bash
@@ -130,11 +168,15 @@ LSS_CONFIG=configs/phase2_view.yaml CHECKPOINT_DIR=/scratch/$USER/lss-phase2-vie
 The run logs loss, vehicle IoU, drivable IoU, learning rate, and a panel of
 the camera, the ground truth, and the prediction.
 
-Eval on the official val split. Threshold 0.5, a sweep for the best threshold,
-distance bands 0–20 m, 20–35 m, and 35–50 m, and day/night/rain from the scene
-description. Day means the description does not contain "night". Rain is not
-exclusive of day or night. A JSON file is written under `results/` and a row
-is appended to `results/results.md`.
+Eval on the official val split. Threshold 0.5 on the full grid is the headline
+number, plus a sweep for the best threshold, distance bands 0–20 m, 20–35 m,
+and 35–50 m, and day/night/rain from the scene description. Day means the
+description does not contain "night". Rain is not exclusive of day or night.
+Front-camera configs also report IoU on cells between the left and right
+image-border rays, in front of the camera, and within 50 m of the ego
+(`utils/visibility.py`). The alignment figure draws those same two borders.
+That visible-region number is not the headline. A JSON file is written under
+`results/` and a row is appended to `results/results.md`.
 
 ```bash
 python eval.py --config configs/phase2_front.yaml \
@@ -174,9 +216,12 @@ road ahead, is an x/y swap or a missed ego-from-global. Open
 `outputs/align/alignment.png`. The cyan wedge has to point up the page, over
 the green drivable area that matches the photo.
 
-Vehicle IoU stuck near 0 while the loss falls usually means the head is
-predicting the empty class everywhere, or the cache was built with a different
-visibility floor than the run. A NaN loss is a learning rate or `pos_weight`
+Vehicle IoU stuck near 0.28 on the four-sample IPM overfit is the stride-8 ray
+footprint, not a mirrored grid. The view transformer clearing 0.8 on the same
+four samples is the check that the labels can be fit. Vehicle IoU stuck near 0
+while the loss falls usually means the head is predicting the empty class
+everywhere, or the cache was built with a different visibility floor than the
+run. A NaN loss is a learning rate or `pos_weight`
 problem; the default vehicle `pos_weight` is 5. Train IoU high and val IoU
 exactly 0 is a split or cache mix-up, not a hard val set. Drivable IoU under
 0.1 after a full run means the map polygons never landed in the ego frame.

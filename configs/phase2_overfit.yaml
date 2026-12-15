@@ -41,7 +41,7 @@ train:
   lr: 0.0003
   min_lr: 0.000003
   weight_decay: 0.0
-  epochs: 200
+  epochs: 1000
   warmup_steps: 10
   amp: true
   amp_dtype: bf16
@@ -52,6 +52,7 @@ train:
   focal: false
   focal_gamma: 2.0
   save_every: 20
+  save_epochs: false
   log_images_every: 20
   checkpoint_dir: /scratch/${USER}/lss-phase2-overfit
 wandb:

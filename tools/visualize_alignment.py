@@ -27,44 +27,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from data.dataset import NuScenesBEVDataset
-from models.ipm import pixels_to_ground
 from utils.bev_vis import bev_color, ego_xy_to_display
 from utils.config import load_config
-
-
-def _ground_border(
-    u: float,
-    height: int,
-    intrinsic: torch.Tensor,
-    extrinsic: torch.Tensor,
-    x_bound,
-    y_bound,
-) -> np.ndarray:
-    """Ground hits along one image column, from the bottom of the image toward the horizon.
-
-    Sampling stops at the first ray that misses z = 0 or leaves the BEV square,
-    so the polyline is the part of that image edge a person can see on the grid.
-    """
-    steps = 96
-    rows = torch.linspace(float(height - 1), 0.0, steps)
-    cols = torch.full((steps,), float(u))
-    xy, valid = pixels_to_ground(torch.stack((cols, rows), dim=-1), intrinsic, extrinsic)
-    points = xy.detach().cpu().numpy()
-    ok = valid.detach().cpu().numpy()
-    x_min, x_max, _dx = (float(value) for value in x_bound)
-    y_min, y_max, _dy = (float(value) for value in y_bound)
-    kept: list[np.ndarray] = []
-    started = False
-    for point, hit in zip(points, ok):
-        inside = bool(hit) and x_min <= point[0] <= x_max and y_min <= point[1] <= y_max
-        if inside:
-            kept.append(point)
-            started = True
-        elif started:
-            break
-    if not kept:
-        return np.zeros((0, 2), dtype=np.float64)
-    return np.stack(kept, axis=0)
+from utils.visibility import ground_border
 
 
 def main() -> None:
@@ -107,8 +72,8 @@ def main() -> None:
     x_bound = tuple(cfg["bev"]["x_bound"])
     y_bound = tuple(cfg["bev"]["y_bound"])
     # u = 0 is image left, which is ego left once the extrinsic is right.
-    left_edge = _ground_border(0.0, height, intrinsic_t, extrinsic_t, x_bound, y_bound)
-    right_edge = _ground_border(float(width - 1), height, intrinsic_t, extrinsic_t, x_bound, y_bound)
+    left_edge = ground_border(0.0, height, intrinsic_t, extrinsic_t, x_bound, y_bound)
+    right_edge = ground_border(float(width - 1), height, intrinsic_t, extrinsic_t, x_bound, y_bound)
     camera_xy = extrinsic[:2, 3]
     args.output.mkdir(parents=True, exist_ok=True)
     fig, axes = plt.subplots(1, 2, figsize=(12, 6))

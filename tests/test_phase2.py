@@ -13,9 +13,12 @@ import torch
 from data.augment import update_intrinsic_for_crop
 from data.cache import assert_meta, label_spec, load_target, save_target, write_meta
 from data.targets import annotation_kept, category_allowed
+from data.bev import rasterize_bev
+from data.geometry import ego_xy_to_bev_rc
 from models.front import FrontBaseline
 from models.ipm import ipm_sample, pixels_to_ground
-from utils.bev_vis import bev_color, ego_xy_to_display
+from utils.bev_vis import bev_color, ego_xy_to_display, prediction_panel
+from utils.visibility import frustum_mask
 from utils.config import load_config
 from utils.loss import BEVLoss
 from utils.metrics import distance_masks
@@ -102,6 +105,47 @@ def test_display_puts_forward_up_and_ego_left_on_the_left():
     left_px = ego_xy_to_display(left.numpy(), BOUNDS, BOUNDS)
     right_px = ego_xy_to_display(right.numpy(), BOUNDS, BOUNDS)
     assert float(left_px[0, 0]) < float(right_px[0, 0])
+
+
+def test_box_at_ten_forward_five_left_fills_those_cells():
+    """(10 m forward, 5 m left) is row 120, column 110. The footprint around it fills an exact set."""
+    row, col = ego_xy_to_bev_rc(np.array([[10.0, 5.0]]), BOUNDS, BOUNDS)
+    assert int(row[0]) == 120 and int(col[0]) == 110
+    footprint = np.array(
+        [[10.05, 5.05], [10.45, 5.05], [10.45, 5.45], [10.05, 5.45]],
+        dtype=np.float64,
+    )
+    target = rasterize_bev([footprint], [], [], BOUNDS, BOUNDS)
+    filled = np.argwhere(target[0] > 0.5)
+    assert filled.tolist() == [[120, 110], [120, 111], [121, 110], [121, 111]]
+    assert target[0, 100, 100] == 0.0
+    assert target[1].sum() == 0.0
+
+
+def test_frustum_mask_keeps_the_forward_wedge_and_drops_the_far_corner():
+    pose = _front_pose()
+    intrinsic = _intrinsic()
+    mask = frustum_mask(intrinsic, pose, (80, 100), BOUNDS, BOUNDS)
+    assert mask.shape == (1, 200, 200)
+    assert bool(mask[0, 115, 100])
+    assert not bool(mask[0, 80, 100])
+    wide = intrinsic.clone()
+    wide[0, 0] = 10.0
+    wide[1, 1] = 10.0
+    wide_mask = frustum_mask(wide, pose, (80, 100), BOUNDS, BOUNDS)
+    assert bool(wide_mask[0, 140, 140])
+    assert not bool(wide_mask[0, 180, 180])
+
+
+def test_prediction_panel_uses_the_same_flip_as_bev_color():
+    image = np.zeros((3, 200, 40), dtype=np.float32)
+    target = np.zeros((2, 200, 200), dtype=np.float32)
+    target[0, 120, 120] = 1.0
+    logits = np.full((2, 200, 200), -20.0, dtype=np.float32)
+    panel = prediction_panel(image, target, logits)
+    painted = bev_color(target)
+    middle = panel[:, 40:240].astype(np.float32) / 255.0
+    np.testing.assert_allclose(middle, painted, atol=1.0 / 255.0)
 
 
 def test_ipm_scatters_that_hit_into_the_front_right_cell():
@@ -193,6 +237,14 @@ def test_phase2_config_is_front_only_and_debug_stays_six_cameras():
     assert phase2["bev"] == view["bev"]
     assert len(debug["data"]["cameras"]) == 6
     assert debug["labels"]["min_visibility"] == 2
+    overfit = load_config(ROOT / "configs" / "phase2_overfit.yaml")
+    overfit_view = load_config(ROOT / "configs" / "phase2_overfit_view.yaml")
+    assert overfit["model"]["kind"] == "ipm"
+    assert overfit_view["model"]["kind"] == "view_transform"
+    assert overfit["data"]["max_samples"] == overfit_view["data"]["max_samples"] == 4
+    assert overfit["train"]["epochs"] == overfit_view["train"]["epochs"] == 1000
+    assert overfit["train"]["save_epochs"] is False
+    assert overfit_view["train"]["save_epochs"] is False
 
 
 def test_cache_roundtrip_refuses_a_different_spec(tmp_path):
@@ -222,6 +274,7 @@ def test_results_table_appends_a_row(tmp_path):
         "model": "ipm",
         "split": "v1.0-mini/val",
         "iou_0.5": {"vehicle": 0.2, "drivable": 0.5},
+        "iou_visible_0.5": {"vehicle": 0.4, "drivable": 0.7},
         "best_threshold": {
             "vehicle": {"threshold": 0.4, "iou": 0.22},
             "drivable": {"threshold": 0.5, "iou": 0.5},
@@ -231,11 +284,18 @@ def test_results_table_appends_a_row(tmp_path):
             "20-35": {"vehicle": 0.2, "drivable": 0.4},
             "35-50": {"vehicle": 0.1, "drivable": 0.2},
         },
+        "condition_iou_0.5": {
+            "day": {"vehicle": 0.21, "drivable": 0.51, "samples": 3},
+            "night": {"vehicle": 0.11, "drivable": 0.22, "samples": 1},
+            "rain": {"vehicle": 0.05, "drivable": 0.12, "samples": 1},
+        },
     }
     json_path, table = write_results(tmp_path, payload)
     assert json_path.is_file()
     text = table.read_text()
     assert "phase2-ipm" in text
+    assert "0.4000" in text
+    assert "0.1100" in text
     assert text.count("phase2-ipm") == 1
 
 

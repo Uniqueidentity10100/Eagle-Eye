@@ -25,6 +25,7 @@ from models.lss import build_model
 from utils.checkpoint import load_checkpoint, prepare_checkpoint_dir
 from utils.config import load_config
 from utils.metrics import binary_counts, distance_masks, format_iou, iou_from_counts
+from utils.visibility import frustum_mask
 from utils.results import write_results
 from utils.scene import scene_tags
 from utils.seed import set_seed
@@ -162,21 +163,31 @@ def main() -> None:
         )
     bands = distance_masks(cfg["bev"]["x_bound"], cfg["bev"]["y_bound"], device=device)
     overall = CountBook(THRESHOLDS)
+    visible = CountBook((0.5,))
+    front_only = list(cfg["data"]["cameras"]) == ["CAM_FRONT"]
+    image_hw = (int(cfg["data"]["image_size"][0]), int(cfg["data"]["image_size"][1]))
     by_distance = {name: CountBook((0.5,)) for name in bands}
     by_condition = {name: CountBook((0.5,)) for name in ("day", "night", "rain")}
     loader = build_dataloader(cfg, "val", shuffle=False)
     for batch in loader:
-        logits = score_batch(
-            model,
-            batch["images"].to(device),
-            batch["intrinsics"].to(device),
-            batch["extrinsics"].to(device),
-            batch["target"].to(device),
-            amp,
-            amp_dtype,
-        )
+        images = batch["images"].to(device)
+        intrinsics = batch["intrinsics"].to(device)
+        extrinsics = batch["extrinsics"].to(device)
+        logits = score_batch(model, images, intrinsics, extrinsics, batch["target"].to(device), amp, amp_dtype)
         target = batch["target"].to(device)
         overall.add(logits, target)
+        if front_only:
+            visible.add(
+                logits,
+                target,
+                frustum_mask(
+                    intrinsics[:, 0],
+                    extrinsics[:, 0],
+                    image_hw,
+                    cfg["bev"]["x_bound"],
+                    cfg["bev"]["y_bound"],
+                ),
+            )
         for name, mask in bands.items():
             by_distance[name].add(logits, target, mask)
         descriptions = batch["scene_description"]
@@ -189,7 +200,12 @@ def main() -> None:
         raise RuntimeError("validation split produced no batches")
 
     at_half = overall.iou(0.5)
+    visible_at_half = visible.iou(0.5) if front_only else None
     print(format_iou(cfg["classes"], at_half))
+    if visible_at_half is None:
+        print("visible_iou n/a")
+    else:
+        print("visible " + format_iou(cfg["classes"], visible_at_half).replace("\n", " "))
     best = overall.best()
     print(f"vehicle_best_iou {best[0]['iou']:.6f} at {best[0]['threshold']}")
     print(f"drivable_best_iou {best[1]['iou']:.6f} at {best[1]['threshold']}")
@@ -212,6 +228,7 @@ def main() -> None:
         "checkpoint": str(checkpoint),
         "samples": overall.samples,
         "iou_0.5": _pair(at_half),
+        "iou_visible_0.5": _pair(visible_at_half),
         "best_threshold": {"vehicle": best[0], "drivable": best[1]},
         "distance_iou_0.5": {name: _pair(book.iou(0.5)) for name, book in by_distance.items()},
         "condition_iou_0.5": {
