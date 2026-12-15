@@ -1,10 +1,18 @@
-"""Checkpoint save/load and a writable directory for last.pt."""
+"""Checkpoint save/load and a writable directory for last.pt.
+
+A checkpoint is enough to continue a run: model, optimizer, AMP scaler,
+step, cosine schedule, and the Python / NumPy / torch RNG. The git commit
+and seed are stored beside those tensors so a results row can name the run.
+"""
 
 from __future__ import annotations
 
 import logging
+import random
+import subprocess
 from pathlib import Path
 
+import numpy as np
 import torch
 
 log = logging.getLogger(__name__)
@@ -24,20 +32,75 @@ def prepare_checkpoint_dir(preferred: str, fallback: Path) -> Path:
         return fallback
 
 
-def save_checkpoint(path: Path, model, optimizer, scaler, progress: dict, cfg: dict) -> None:
+def git_commit(repo: Path | None = None) -> str:
+    """HEAD of this repo, or ``unknown`` when git is not available."""
+    root = repo or Path(__file__).resolve().parents[1]
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return "unknown"
+
+
+def capture_rng_state() -> dict:
+    state = {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch": torch.get_rng_state(),
+    }
+    if torch.cuda.is_available():
+        state["cuda"] = torch.cuda.get_rng_state_all()
+    return state
+
+
+def restore_rng_state(state: dict) -> None:
+    if not state:
+        return
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"])
+    if state.get("cuda") and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state["cuda"])
+
+
+def save_checkpoint(
+    path: Path,
+    model,
+    optimizer,
+    scaler,
+    progress: dict,
+    cfg: dict,
+    schedule: dict | None = None,
+    git_commit_hash: str | None = None,
+    seed: int | None = None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "model": model.state_dict(),
-            "optimizer": optimizer.state_dict(),
-            "scaler": scaler.state_dict(),
-            "epoch": int(progress["epoch"]),
-            "batch_in_epoch": int(progress["batch_in_epoch"]),
-            "step": int(progress["step"]),
-            "config": cfg,
-        },
-        path,
-    )
+    payload = {
+        "model": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "scaler": scaler.state_dict(),
+        "epoch": int(progress["epoch"]),
+        "batch_in_epoch": int(progress["batch_in_epoch"]),
+        "step": int(progress["step"]),
+        "config": cfg,
+        "rng": capture_rng_state(),
+    }
+    if schedule is not None:
+        payload["schedule"] = {
+            "total_steps": int(schedule["total_steps"]),
+            "warmup_steps": int(schedule["warmup_steps"]),
+            "base_lr": float(schedule["base_lr"]),
+            "min_lr": float(schedule["min_lr"]),
+        }
+    if git_commit_hash is not None:
+        payload["git_commit"] = str(git_commit_hash)
+    if seed is not None:
+        payload["seed"] = int(seed)
+    torch.save(payload, path)
     log.info("saved checkpoint %s (epoch=%s step=%s)", path, progress["epoch"], progress["step"])
 
 
@@ -65,4 +128,9 @@ def restore_checkpoint(path: Path, model, optimizer, scaler, map_location) -> di
             "Start a new CHECKPOINT_DIR, or pass --no-resume. "
             f"{exc}"
         ) from exc
+    if state.get("rng"):
+        restore_rng_state(state["rng"])
+        log.info("restored RNG from %s", path)
+    else:
+        log.warning("checkpoint %s has no RNG state; a resumed run will not match an uninterrupted one", path)
     return state

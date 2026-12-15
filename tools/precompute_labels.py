@@ -28,7 +28,13 @@ def main() -> None:
     parser.add_argument("--config", default="configs/phase2_front.yaml")
     parser.add_argument("--split", required=True, choices=("train", "val"))
     parser.add_argument("--root", default=None, help="Overrides data.root and NUSCENES_ROOT")
+    parser.add_argument("--shard-index", type=int, default=0, help="This array task's shard")
+    parser.add_argument("--num-shards", type=int, default=1, help="How many array tasks share the split")
     args = parser.parse_args()
+    if args.num_shards < 1 or args.shard_index < 0 or args.shard_index >= args.num_shards:
+        raise ValueError(
+            f"shard-index {args.shard_index} is outside 0..{args.num_shards - 1}"
+        )
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = load_config(args.config)
     if args.root:
@@ -51,8 +57,15 @@ def main() -> None:
         cache_dir=labels["cache_dir"],
         augment=None,
     )
-    written = dataset.write_cache()
-    log.info("cached %d %s samples for %s", written, args.split, cfg["data"]["version"])
+    written = dataset.write_cache(shard_index=args.shard_index, num_shards=args.num_shards)
+    log.info(
+        "cached %d new %s samples for %s (shard %d/%d)",
+        written,
+        args.split,
+        cfg["data"]["version"],
+        args.shard_index,
+        args.num_shards,
+    )
 
 
 if __name__ == "__main__":

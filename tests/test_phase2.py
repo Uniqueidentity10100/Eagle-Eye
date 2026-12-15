@@ -22,7 +22,7 @@ from utils.visibility import frustum_mask
 from utils.config import load_config
 from utils.loss import BEVLoss
 from utils.metrics import distance_masks
-from utils.results import write_results
+from utils.results import HEADER, write_results
 from utils.scene import scene_tags
 from utils.schedule import cosine_warmup_lr
 
@@ -313,6 +313,11 @@ def test_phase2_config_is_front_only_and_debug_stays_six_cameras():
     assert overfit["train"]["epochs"] == overfit_view["train"]["epochs"] == 1000
     assert overfit["train"]["save_epochs"] is False
     assert overfit_view["train"]["save_epochs"] is False
+    assert phase2["train"]["batch_size"] == view["train"]["batch_size"] == 16
+    assert phase2["train"]["steps"] == view["train"]["steps"] == 35180
+    assert phase2["train"]["epochs"] == view["train"]["epochs"] == 20
+    assert phase2["train"]["lr"] == view["train"]["lr"] == 0.0002
+    assert phase2["data"]["num_workers"] == view["data"]["num_workers"] == 6
 
 
 def test_cache_roundtrip_refuses_a_different_spec(tmp_path):
@@ -357,6 +362,8 @@ def test_results_table_appends_a_row(tmp_path):
             "night": {"vehicle": 0.11, "drivable": 0.22, "samples": 1},
             "rain": {"vehicle": 0.05, "drivable": 0.12, "samples": 1},
         },
+        "commit": "abc123def4567890",
+        "seed": 42,
     }
     json_path, table = write_results(tmp_path, payload)
     assert json_path.is_file()
@@ -364,7 +371,10 @@ def test_results_table_appends_a_row(tmp_path):
     assert "phase2-ipm" in text
     assert "0.4000" in text
     assert "0.1100" in text
+    assert "abc123def456" in text
+    assert "| 42 |" in text
     assert text.count("phase2-ipm") == 1
+    assert HEADER in (ROOT / "results" / "results.md").read_text()
 
 
 def test_dummy_front_step_runs(tmp_path):

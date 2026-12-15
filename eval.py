@@ -8,7 +8,9 @@ day/night/rain slices from the scene description, then appends results/results.m
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -68,7 +70,7 @@ def load_model(cfg, path: Path | None, device: torch.device):
     model = build_model(cfg).to(device)
     if path is None:
         log.info("no checkpoint found; scoring the randomly initialized model")
-        return model
+        return model, {}
     state = load_checkpoint(path, device)
     saved_kind = str((state.get("config") or {}).get("model", {}).get("kind", "lss"))
     kind = str(cfg.get("model", {}).get("kind", "lss"))
@@ -81,7 +83,7 @@ def load_model(cfg, path: Path | None, device: torch.device):
     except RuntimeError as exc:
         raise RuntimeError(f"Checkpoint {path} does not match this config. {exc}") from exc
     log.info("loaded %s (step=%s epoch=%s)", path, state.get("step"), state.get("epoch"))
-    return model
+    return model, state
 
 
 def score_batch(model, images, intrinsics, extrinsics, target, amp: bool, amp_dtype):
@@ -148,7 +150,7 @@ def main() -> None:
     amp_dtype = torch.bfloat16 if kind in ("ipm", "view_transform") and str(cfg["train"].get("amp_dtype", "bf16")) == "bf16" else None
     amp = bool(cfg["train"]["amp"]) and device.type == "cuda"
     checkpoint = resolve_checkpoint(args, cfg)
-    model = load_model(cfg, checkpoint, device)
+    model, ckpt_state = load_model(cfg, checkpoint, device)
     model.eval()
     if args.dummy:
         images, intrinsics, extrinsics, target = synthetic_batch(cfg, device)
@@ -234,9 +236,19 @@ def main() -> None:
         "condition_iou_0.5": {
             name: {**_pair(book.iou(0.5)), "samples": book.samples} for name, book in by_condition.items()
         },
+        "commit": str(ckpt_state.get("git_commit") or "unknown"),
+        "seed": ckpt_state.get("seed", cfg.get("seed")),
     }
     json_path, table_path = write_results(Path(args.results_dir), payload)
     log.info("wrote %s and appended %s", json_path, table_path)
+    extra = os.environ.get("EVAL_JSON")
+    if not extra and checkpoint is not None:
+        extra = str(checkpoint.parent / "eval.json")
+    if extra:
+        dest = Path(extra)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(payload, indent=2) + "\n")
+        log.info("wrote %s", dest)
 
 
 if __name__ == "__main__":

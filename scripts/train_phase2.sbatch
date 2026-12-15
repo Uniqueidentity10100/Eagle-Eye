@@ -12,18 +12,21 @@
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
 
-# Phase 2 front-camera training on the same auto-resume chain as Phase 1.
-# One H200, 8 hour chunks. From the repo root, after labels are cached:
-#   mkdir -p outputs/slurm
-#   sbatch scripts/train_phase2.sbatch
-# View transformer instead of IPM:
-#   LSS_CONFIG=configs/phase2_view.yaml CHECKPOINT_DIR=/scratch/$USER/lss-phase2-view \
-#     sbatch scripts/train_phase2.sbatch
-# Stop the chain with scancel on CHAIN_JOB, or touch $CHECKPOINT_DIR/STOP.
+# Phase 2 front-camera training. One H200, 8 hour chunks.
+# scripts/run_phase2_full.sh submits a fixed chain and sets
+# PHASE2_EXTERNAL_CHAIN=1, so this file does not submit a further successor.
+# A direct sbatch of this file still chains its own successor.
+#
+# Walltime sends SIGTERM. train.py saves last.pt and exits 2. That is a
+# resume, not a failure: the next chunk starts. Any other non-zero exit
+# writes STOP and cancels a self-submitted successor. DONE means the step
+# count (or the epoch cap) is finished.
+#
+# Stop a direct chain with scancel on CHAIN_JOB, or: touch $CHECKPOINT_DIR/STOP
 
 set -euo pipefail
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
-  echo "Refusing to train outside SLURM. Submit with: sbatch scripts/train_phase2.sbatch" >&2
+  echo "Refusing to train outside SLURM. Submit with: bash scripts/run_phase2_full.sh" >&2
   exit 1
 fi
 cd "${SLURM_SUBMIT_DIR}"
@@ -40,17 +43,84 @@ export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
 export LSS_CONFIG="${LSS_CONFIG:-configs/phase2_front.yaml}"
 mkdir -p "${CHECKPOINT_DIR}" "${TORCH_HOME}" outputs/slurm
 
+# The launcher writes every chunk id before the first one starts. On a real
+# failure, cancel the chunks that were queued after this job so they do not
+# start. A walltime (exit 2) does not call this; those chunks have to resume.
+cancel_later_chunks() {
+  local jobs_file="outputs/slurm/phase2-jobs.txt"
+  if [[ ! -f "${jobs_file}" ]]; then
+    return 0
+  fi
+  local line ids part seen
+  while IFS= read -r line; do
+    case "${line}" in
+      IPM_JOBS=*|VIEW_JOBS=*) ;;
+      *) continue ;;
+    esac
+    ids="${line#*=}"
+    seen=0
+    local IFS=','
+    for part in ${ids}; do
+      if [[ "${seen}" -eq 1 && -n "${part}" ]]; then
+        scancel "${part}" || true
+      fi
+      if [[ "${part}" == "${SLURM_JOB_ID}" ]]; then
+        seen=1
+      fi
+    done
+  done < "${jobs_file}"
+}
+
 if [[ -f "${CHECKPOINT_DIR}/STOP" ]]; then
-  echo "Found ${CHECKPOINT_DIR}/STOP. Not training and not resubmitting."
+  echo "Found ${CHECKPOINT_DIR}/STOP. Not training. The chain stops here."
+  cancel_later_chunks
+  exit 1
+fi
+
+if [[ -f "${CHECKPOINT_DIR}/DONE" ]]; then
+  echo "Found ${CHECKPOINT_DIR}/DONE. Training already finished."
   exit 0
 fi
 
-if NEXT=$(sbatch --dependency=afterany:"${SLURM_JOB_ID}" --parsable "$0"); then
-  echo "CHAIN_JOB=${NEXT}"
-  echo "Stop the chain with: scancel ${NEXT}"
-  echo "Or: touch ${CHECKPOINT_DIR}/STOP"
-else
-  echo "Could not submit the successor. This chunk will still train. Resubmit scripts/train_phase2.sbatch after it exits." >&2
+CHAIN_JOB=""
+if [[ "${PHASE2_EXTERNAL_CHAIN:-0}" != "1" ]]; then
+  if NEXT=$(sbatch --dependency=afterany:"${SLURM_JOB_ID}" \
+      --job-name="${SLURM_JOB_NAME}" \
+      --export=ALL,LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${CHECKPOINT_DIR}",NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE2_EXTERNAL_CHAIN=0 \
+      --parsable "$0"); then
+    CHAIN_JOB="${NEXT}"
+    echo "CHAIN_JOB=${CHAIN_JOB}"
+    echo "Stop the chain with: scancel ${CHAIN_JOB}"
+    echo "Or: touch ${CHECKPOINT_DIR}/STOP"
+  else
+    echo "Could not submit the successor. This chunk will still train." >&2
+  fi
 fi
 
+set +e
 python train.py --config "${LSS_CONFIG}"
+code=$?
+set -e
+
+if [[ -f "${CHECKPOINT_DIR}/DONE" ]]; then
+  echo "Reached the configured step count."
+  if [[ -n "${CHAIN_JOB}" ]]; then
+    scancel "${CHAIN_JOB}" || true
+  fi
+  exit 0
+fi
+
+# 0 without DONE should not happen. 2 is the walltime signal. Either way the
+# next chunk resumes and this is not treated as a broken run.
+if [[ "${code}" -eq 0 || "${code}" -eq 2 ]]; then
+  echo "Chunk exit ${code} without DONE. The next job resumes from last.pt."
+  exit "${code}"
+fi
+
+echo "Training failed with exit ${code}. Writing ${CHECKPOINT_DIR}/STOP and stopping the chain."
+touch "${CHECKPOINT_DIR}/STOP"
+if [[ -n "${CHAIN_JOB}" ]]; then
+  scancel "${CHAIN_JOB}" || true
+fi
+cancel_later_chunks
+exit "${code}"

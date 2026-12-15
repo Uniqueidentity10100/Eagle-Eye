@@ -20,7 +20,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from data.augment import augment_camera
 from data.bev import rasterize_bev
-from data.cache import assert_meta, label_spec, load_target, save_target, write_meta
+from data.cache import assert_meta, belongs_to_shard, label_spec, load_target, save_target, write_meta
 from data.geometry import (
     grid_size,
     pose_to_matrix,
@@ -223,8 +223,13 @@ class NuScenesBEVDataset(Dataset):
         target = rasterize_bev(vehicles, exteriors, holes, self.x_bound, self.y_bound)
         return target, scene["description"]
 
-    def write_cache(self) -> int:
-        """Write every target in this split. Returns the number of files written."""
+    def write_cache(self, shard_index: int = 0, num_shards: int = 1) -> int:
+        """Write this shard's targets. Returns the number of new files.
+
+        A sample index belongs to ``shard_index`` when ``index % num_shards``
+        matches. An npz that is already present with the right shape is left
+        in place, so a timed-out array can be submitted again.
+        """
         if not self.cache_dir:
             raise ValueError("cache_dir is not set")
         if self.vehicle_categories is None or self.min_visibility is None:
@@ -233,12 +238,35 @@ class NuScenesBEVDataset(Dataset):
         write_meta(self.cache_dir, spec)
         from tqdm import tqdm
 
+        chosen = [
+            (index, token)
+            for index, token in enumerate(self.tokens)
+            if belongs_to_shard(index, shard_index, num_shards)
+        ]
+        expected = (2, *grid_size(self.x_bound, self.y_bound))
         written = 0
-        for index, token in enumerate(tqdm(self.tokens, desc=f"bev {self.split}")):
+        skipped = 0
+        for index, token in tqdm(chosen, desc=f"bev {self.split} shard {shard_index}/{num_shards}"):
+            current = load_target(self.cache_dir, self.version, self.split, token)
+            if current is not None:
+                if tuple(current.shape) != expected:
+                    raise RuntimeError(
+                        f"cached target for {token} has shape {tuple(current.shape)}, expected {expected}. "
+                        "The cache was built for a different grid. Delete it and rerun precompute."
+                    )
+                skipped += 1
+                continue
             target, _description = self.compute_target(index)
             save_target(self.cache_dir, self.version, self.split, token, target)
             written += 1
-        log.info("wrote %d BEV targets under %s", written, self.cache_dir)
+        log.info(
+            "wrote %d BEV targets under %s (%d already cached, shard %d/%d)",
+            written,
+            self.cache_dir,
+            skipped,
+            shard_index,
+            num_shards,
+        )
         return written
 
     def _cached_target(self, token: str) -> np.ndarray | None:
@@ -336,11 +364,17 @@ def build_dataloader(cfg: dict, split: str, shuffle: bool, generator: torch.Gene
         max_samples=data_cfg.get("max_samples"),
         augment=cfg.get("augment") if split == "train" else None,
     )
-    return DataLoader(
-        dataset,
-        batch_size=int(cfg["train"]["batch_size"]),
-        shuffle=shuffle,
-        num_workers=int(data_cfg["num_workers"]),
-        pin_memory=torch.cuda.is_available(),
-        generator=generator,
-    )
+    workers = int(data_cfg["num_workers"])
+    loader_kwargs = {
+        "batch_size": int(cfg["train"]["batch_size"]),
+        "shuffle": shuffle,
+        "num_workers": workers,
+        "pin_memory": torch.cuda.is_available(),
+        "generator": generator,
+    }
+    # Persistent workers and a small prefetch keep the GPU fed after the
+    # first batches. Both arguments are invalid when the loader is in-process.
+    if workers > 0:
+        loader_kwargs["persistent_workers"] = True
+        loader_kwargs["prefetch_factor"] = 2
+    return DataLoader(dataset, **loader_kwargs)

@@ -11,7 +11,8 @@ data:
   cameras:
     - CAM_FRONT
   image_size: [224, 480]  # height, width; divisible by the stride-8 encoder
-  num_workers: 4
+  # Six workers on the 8 CPUs of the training job. The main process keeps two.
+  num_workers: 6
 classes:
   - vehicle
   - drivable
@@ -44,10 +45,16 @@ augment:
   saturation: 0.2
   crop_scale: [0.85, 1.0]
 train:
-  batch_size: 8
+  # One H200. Batch 16 fills the GPU without crowding the 64G host allocation.
+  # The learning rate stays 2e-4: the backbone batch-norm is frozen, so this is
+  # a fine-tune and does not scale up with the batch.
+  batch_size: 16
   lr: 0.0002
   min_lr: 0.000002
   weight_decay: 0.01
+  # 28130 train keyframes / 16 = 1759 steps per epoch. 20 epochs = 35180 steps.
+  # The chain stops at `steps`, or when the epoch loop ends if the split is shorter.
+  steps: 35180
   epochs: 20
   warmup_steps: 500
   amp: true

@@ -80,3 +80,5 @@ def _validate(cfg: dict) -> None:
         raise ValueError("train.lr must be positive")
     if int(cfg["train"]["epochs"]) < 1:
         raise ValueError("train.epochs must be positive")
+    if cfg["train"].get("steps") is not None and int(cfg["train"]["steps"]) < 1:
+        raise ValueError("train.steps must be positive")

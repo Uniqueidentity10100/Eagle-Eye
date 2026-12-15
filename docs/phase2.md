@@ -168,52 +168,132 @@ A one-step smoke that does not download ImageNet weights:
 python train.py --config configs/phase2_debug.yaml --dummy --steps 1 --no-resume
 ```
 
-Full IPM training uses the Phase 1 chain: 8 hour H200 chunks, resume from
-`last.pt`, stop with `scancel` on `CHAIN_JOB` or `touch` the `STOP` file.
+Full trainval is one command from the repo root on an Explorer login node.
+It only submits jobs. It does not train, cache labels, or import nuScenes
+on that node.
 
 ```bash
-mkdir -p outputs/slurm
-sbatch scripts/train_phase2.sbatch
+bash scripts/run_phase2_full.sh
 ```
 
-View transformer, same budget, separate checkpoints:
+The script checks that `v1.0-trainval` and the map expansion are under
+`/scratch/$USER/nuscenes` (or `NUSCENES_ROOT`), that the conda env exists at
+`/scratch/$USER/envs/lss`, and that `outputs/slurm` exists. It then submits:
 
-```bash
-LSS_CONFIG=configs/phase2_view.yaml CHECKPOINT_DIR=/scratch/$USER/lss-phase2-view \
-  sbatch scripts/train_phase2.sbatch
+1. A 16-way CPU array on `short` that writes cached labels, unless
+   `lss-bev-cache/v1.0-trainval/manifest.json` is already complete and matches
+   this config. A finalize job writes that manifest after every shard succeeds.
+2. IPM training (`configs/phase2_front.yaml` → `/scratch/$USER/lss-phase2-ipm`)
+   and view-transformer training (`configs/phase2_view.yaml` →
+   `/scratch/$USER/lss-phase2-view`) at the same time, after the cache.
+3. Three 8-hour chunks per run, chained with `afterany`. A walltime signal
+   saves `last.pt` and exits 2, and the next chunk resumes. A real failure
+   writes `STOP` and the later chunks exit instead of resubmitting.
+4. A gpu-short val eval for each run, `afterok` the last chunk, so a failed
+   or timed-out last chunk does not score a half-finished model.
+5. A final CPU job that rewrites `results/results.md` from the two eval JSON
+   files. Each row includes the git commit and the seed stored in the checkpoint.
+
+`bash scripts/status_phase2.sh` prints the queue, the current step, the latest
+logged IoU, val IoU once eval has written it, the last log lines, and the age
+of `last.pt`. It flags a NaN loss, a `STOP` file, or a chunk whose step never
+moved.
+
+A run that already has `DONE` is not trained again. A run that has `STOP`
+blocks the launcher until that file is removed. If all three chunks hit the
+8 hour wall, run the same command again. The manifest skips the cache, and
+training resumes from `last.pt`.
+
+The printed job ids look like this (the numbers come from `sbatch`):
+
+```text
+Phase 2 trainval
+  batch 16, 35180 steps, lr 2e-4, 6 workers, one H200 per run
+  Estimate: 2.5–5 hours per run (about 0.25–0.5 s/step). One 8-hour job.
+  Queuing 3 chained 8-hour jobs per run so a walltime can resume.
+  This script only submits jobs. It does not train on this node.
+
+Label cache is not complete. Submitting the cache array.
+
+Submitted:
+  cache      12345    array 0-15 on short (at most 8 at a time)
+  finalize   12346    afterok:12345
+  ipm        12347,12348,12349    configs/phase2_front.yaml -> /scratch/$USER/lss-phase2-ipm
+  view       12350,12351,12352    configs/phase2_view.yaml -> /scratch/$USER/lss-phase2-view
+  eval-ipm   12353    gpu-short, after the IPM chain succeeds
+  eval-view  12354    gpu-short, after the view chain succeeds
+  collect    12355    writes results/results.md after both evals
+
+Monitor:
+  bash scripts/status_phase2.sh
+  squeue -u $USER
+  tail -f outputs/slurm/lss-ipm-12347.out
+  tail -f outputs/slurm/lss-view-12350.out
 ```
 
-`wandb` is on for those two configs. Run `wandb login` once on the cluster.
-The run logs loss, vehicle IoU, drivable IoU, learning rate, and a panel of
-the camera, the ground truth, and the prediction.
+`wandb` is on for those two configs (project `lss-nuscenes`). Run `wandb login`
+once on the cluster. The run logs loss, vehicle IoU, drivable IoU, the visible
+wedge IoU, learning rate, and a panel of the camera, the ground truth, and
+the prediction.
 
-Eval on the official val split, on gpu-short, not on a login node.
-`scripts/eval_phase2.sbatch` refuses to run outside SLURM. Threshold 0.5 on
-the full grid is the headline number, plus a sweep for the best threshold,
-distance bands 0–20 m, 20–35 m, and 35–50 m, and day/night/rain from the
-scene description. Day means the description does not contain "night". Rain
-is not exclusive of day or night. Front-camera configs also report IoU on
-cells between the left and right image-border rays, in front of the camera,
-and within 50 m of the ego (`utils/visibility.py`). The alignment figure
-draws those same two borders. That visible-region number is not the headline.
-A JSON file is written under `results/` and a row is appended to
-`results/results.md`.
+## Training budget
 
-```bash
-mkdir -p outputs/slurm
-sbatch scripts/eval_phase2.sbatch
-```
+Both full configs use one H200, batch 16, AdamW at `2e-4` (floor `2e-6`),
+500 warmup steps, weight decay `0.01`, and 6 dataloader workers. The host
+side of the training job is 8 CPUs and 64 GB, so two CPUs stay with the main
+process. Workers are persistent, prefetch 2 batches, and pin memory when CUDA
+is available. Labels are the cached npz files, so a step should not be waiting
+on map rasterization.
 
-View transformer checkpoint:
+The learning rate is not scaled up with the batch. The backbone batch-norm is
+frozen, and this is a fine-tune of an ImageNet encoder.
 
-```bash
-LSS_CONFIG=configs/phase2_view.yaml \
-CHECKPOINT=/scratch/$USER/lss-phase2-view/last.pt \
-  sbatch scripts/eval_phase2.sbatch
-```
+nuScenes trainval has 28,130 train keyframes. At batch 16 that is 1,759 steps
+per epoch, and 20 epochs is 35,180 steps (`train.steps`). The chain writes
+`DONE` at that step, or when the epoch loop ends if the split is shorter.
+The step time below is an estimate from the model size (one camera, ResNet-18,
+224×480, cached labels), not a measurement from an H200 in this repo: about
+0.25–0.5 seconds per step once the loader is warm, so about 2.5–5 hours per
+run. That is one 8-hour job. The two spare chunks cover a slow loader (up to
+roughly 2 seconds per step across 24 hours of slots) and exit immediately
+once `DONE` is present. Val is 6,019 keyframes, about 376 steps, and should
+finish well inside the 2-hour gpu-short eval job.
+
+Eval uses threshold 0.5 on the full grid as the headline number, plus a sweep
+for the best threshold, distance bands 0–20 m, 20–35 m, and 35–50 m, and
+day/night/rain from the scene description. Day means the description does not
+contain "night". Rain is not exclusive of day or night. Front-camera configs
+also report IoU on cells between the left and right image-border rays, in
+front of the camera, and within 50 m of the ego (`utils/visibility.py`). The
+alignment figure draws those same two borders. That visible-region number is
+not the headline. The eval job writes `eval.json` next to `last.pt` and
+appends `results/results.md`. The collector then rewrites that table so the
+two rows are the IPM run and the view-transformer run, with commit and seed.
 
 Swap `model.backbone` to `efficientnet_b0` for the other ImageNet encoder.
 `model.kind` is the only switch between IPM and the view transformer.
+
+## First hour on wandb
+
+Check this about an hour after the first training chunk leaves the queue.
+Warmup is 500 steps, so the hour is past warmup either way.
+
+- Loss is finite and the curve bends down. It should not sit flat and it should not be NaN.
+- Learning rate climbs to `2e-4` over the first 500 steps and stays near there. Cosine has barely moved at a few thousand steps out of 35,180.
+- Vehicle IoU leaves 0. A few percent by the end of the hour is healthy. It will not be near the final 0.15–0.35 band yet.
+- Drivable IoU climbs faster than vehicle IoU.
+- Visible vehicle IoU is at least the full-grid vehicle IoU. The wedge is the part the camera can see.
+- The prediction panel shows the response in front of the ego (up on the panel). Ego-left in the panel matches the left side of the photo.
+- The step counter keeps increasing. A step is a fraction of a second, and the GPU stays busy.
+
+Cancel the chain (`scancel` the job ids from the launcher, or `touch` the checkpoint dir's `STOP` file) if any of these show up:
+
+- Loss is NaN or inf, or `scripts/status_phase2.sh` prints `FLAG`.
+- The step does not move across a finished chunk.
+- Loss climbs steadily after warmup.
+- The panel is mirrored (left-side cars on ego-right) or the blob sits behind the ego while the photo shows the road ahead.
+- The log says `Rasterizing on the fly` or `BEV cache miss`. The cache did not land, and the run will be map-bound.
+- `STOP` appeared and you did not create it. That chunk failed; later chunks will exit on purpose.
 
 ## What a healthy run looks like
 

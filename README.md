@@ -72,7 +72,10 @@ Red is vehicle, green is drivable.
 `scripts/smoke_cuda.sh` only prints `torch.cuda.is_available()` and the device
 name. `scripts/debug_gpu_short.sbatch` is a 2-hour gpu-short job.
 `scripts/eval_phase2.sbatch` is the Phase 2 val eval on that same gpu-short
-partition, so evaluation is not run on a login node. `scripts/train_gpu.sbatch`
+partition, so evaluation is not run on a login node. The full trainval chain
+is `bash scripts/run_phase2_full.sh` from the repo root on a login node; it
+only submits jobs. `bash scripts/status_phase2.sh` shows the queue and the
+current step. `scripts/train_gpu.sbatch`
 is an 8-hour gpu job that resubmits itself with `sbatch --dependency=afterany`
 so the walltime does not end the run. Stop that chain with `scancel` on the
 printed `CHAIN_JOB`, or `touch` the `STOP` file named in the script. The
@@ -182,7 +185,9 @@ targets on either split.
 ## Phase 2
 
 Phase 2 is the front-camera baseline that later stages have to beat. The grid,
-the label rules, and the commands live in `docs/phase2.md`.
+the label rules, and the commands live in `docs/phase2.md`. On Explorer, from
+the repo root, `bash scripts/run_phase2_full.sh` submits the cache, both
+training runs, val eval, and the results table.
 
 ## Commands
 

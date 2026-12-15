@@ -38,6 +38,7 @@ export NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
 export LSS_CONFIG="${LSS_CONFIG:-configs/phase2_front.yaml}"
 export CHECKPOINT="${CHECKPOINT:-/scratch/${USER}/lss-phase2-ipm/last.pt}"
-mkdir -p "${TORCH_HOME}" outputs/slurm
+export EVAL_JSON="${EVAL_JSON:-$(dirname "${CHECKPOINT}")/eval.json}"
+mkdir -p "${TORCH_HOME}" outputs/slurm "$(dirname "${EVAL_JSON}")"
 
 python eval.py --config "${LSS_CONFIG}" --checkpoint "${CHECKPOINT}"
