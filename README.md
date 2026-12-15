@@ -71,10 +71,12 @@ Red is vehicle, green is drivable.
 
 `scripts/smoke_cuda.sh` only prints `torch.cuda.is_available()` and the device
 name. `scripts/debug_gpu_short.sbatch` is a 2-hour gpu-short job.
-`scripts/train_gpu.sbatch` is an 8-hour gpu job that resubmits itself with
-`sbatch --dependency=afterany` so the walltime does not end the run. Stop that
-chain with `scancel` on the printed `CHAIN_JOB`, or `touch` the `STOP` file
-named in the script. Neither script will train if it is started outside SLURM.
+`scripts/eval_phase2.sbatch` is the Phase 2 val eval on that same gpu-short
+partition, so evaluation is not run on a login node. `scripts/train_gpu.sbatch`
+is an 8-hour gpu job that resubmits itself with `sbatch --dependency=afterany`
+so the walltime does not end the run. Stop that chain with `scancel` on the
+printed `CHAIN_JOB`, or `touch` the `STOP` file named in the script. The
+training and eval scripts refuse to start outside SLURM.
 
 ## Explorer
 

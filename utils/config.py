@@ -61,6 +61,10 @@ def _validate(cfg: dict) -> None:
         backbone = str(cfg["model"].get("backbone", "resnet18"))
         if backbone not in ("tiny", "resnet18", "efficientnet_b0"):
             raise ValueError(f"model.backbone must be tiny, resnet18, or efficientnet_b0, got {backbone}")
+        if kind == "ipm":
+            ipm_mode = str(cfg["model"].get("ipm", "backward"))
+            if ipm_mode not in ("backward", "forward"):
+                raise ValueError(f"model.ipm must be backward or forward, got {ipm_mode}")
     else:
         raise ValueError(f"model.kind must be lss, ipm, or view_transform, got {kind}")
     image_size = cfg["data"]["image_size"]

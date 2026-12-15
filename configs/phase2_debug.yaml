@@ -19,6 +19,7 @@ bev:
   d_bound: [4.0, 20.0, 4.0]
 model:
   kind: ipm
+  ipm: backward
   backbone: tiny
   pretrained: false
   channels: 32

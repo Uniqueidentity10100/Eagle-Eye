@@ -1,8 +1,9 @@
 """BEV segmentation head.
 
-A small fully convolutional stack reads the splatted BEV tensor and emits
-per-cell logits. Channel 0 is vehicle and channel 1 is drivable area. The
-spatial size is the BEV grid, 200 by 200 in the default config.
+A small fully convolutional stack reads the BEV tensor and emits per-cell
+logits. Normalization is GroupNorm, not BatchNorm, so a training step and
+eval see the same head. Channel 0 is vehicle and channel 1 is drivable area.
+The spatial size is the BEV grid, 200 by 200 in the default config.
 """
 
 from __future__ import annotations

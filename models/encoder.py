@@ -1,9 +1,13 @@
 """Camera encoders for the front-camera baselines.
 
 tiny is the Phase 1 stride-8 CNN, used when ImageNet weights are not wanted.
-resnet18 and efficientnet_b0 are ImageNet classifiers cut at stride 8, then
-a 1x1 projection. Pretrained nets see ImageNet mean and std; the dataset
-still stores pixels in [0, 1].
+It is GroupNorm, like the BEV decoder. resnet18 and efficientnet_b0 are
+ImageNet classifiers cut at stride 8, then a 1x1 projection. Their BatchNorm
+stays in eval mode on the ImageNet running statistics (or the initialization,
+when the backbone is not pretrained), and the affine scale and bias are not
+trained. A training step and eval.py therefore see the same features.
+Pretrained nets also see ImageNet mean and std; the dataset still stores
+pixels in [0, 1].
 """
 
 from __future__ import annotations
@@ -43,6 +47,21 @@ class Encoder(nn.Module):
         std = torch.tensor(IMAGENET_STD).view(1, 3, 1, 1)
         self.register_buffer("imagenet_mean", mean)
         self.register_buffer("imagenet_std", std)
+        self._freeze_batchnorm()
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        self._freeze_batchnorm()
+        return self
+
+    def _freeze_batchnorm(self) -> None:
+        for module in self.modules():
+            if isinstance(module, nn.modules.batchnorm._BatchNorm):
+                module.eval()
+                if module.weight is not None:
+                    module.weight.requires_grad_(False)
+                if module.bias is not None:
+                    module.bias.requires_grad_(False)
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
         if images.ndim != 4 or images.shape[1] != 3:

@@ -31,6 +31,7 @@ bev:
   d_bound: [1.0, 45.0, 1.0]
 model:
   kind: ipm
+  ipm: backward
   backbone: resnet18
   pretrained: true
   channels: 64

@@ -16,7 +16,7 @@ from data.targets import annotation_kept, category_allowed
 from data.bev import rasterize_bev
 from data.geometry import ego_xy_to_bev_rc
 from models.front import FrontBaseline
-from models.ipm import ipm_sample, pixels_to_ground
+from models.ipm import ground_to_pixels, ipm_backward, ipm_sample, pixels_to_ground
 from utils.bev_vis import bev_color, ego_xy_to_display, prediction_panel
 from utils.visibility import frustum_mask
 from utils.config import load_config
@@ -148,6 +148,30 @@ def test_prediction_panel_uses_the_same_flip_as_bev_color():
     np.testing.assert_allclose(middle, painted, atol=1.0 / 255.0)
 
 
+def test_ground_projection_round_trips_and_backward_ipm_zeros_behind():
+    pose = _front_pose()
+    intrinsic = _intrinsic()
+    uv = torch.tensor([[75.0, 60.0]])
+    xy, ok = pixels_to_ground(uv, intrinsic, pose)
+    assert bool(ok[0])
+    back, depth = ground_to_pixels(xy, intrinsic, pose)
+    torch.testing.assert_close(back, uv, atol=1e-4, rtol=1e-4)
+    assert float(depth[0]) > 0.0
+    behind, behind_depth = ground_to_pixels(torch.tensor([[-10.0, 0.0]]), intrinsic, pose)
+    assert float(behind_depth[0]) < 0.0
+    assert behind.shape == (1, 2)
+
+    features = torch.zeros(1, 1, 2, 2)
+    features[0, 0, 1, 1] = 4.0
+    bev = ipm_backward(features, intrinsic.unsqueeze(0), pose.unsqueeze(0), (80, 100), BOUNDS, BOUNDS)
+    assert bev.shape == (1, 1, 200, 200)
+    assert float(bev[0, 0, 115, 96]) > 3.0
+    assert float(bev[0, 0, 80].abs().sum()) == 0.0
+    assert float(bev[0, 0, 140, 0]) == 0.0
+    forward = ipm_sample(features, intrinsic.unsqueeze(0), pose.unsqueeze(0), (80, 100), BOUNDS, BOUNDS)
+    assert not torch.equal(bev, forward)
+
+
 def test_ipm_scatters_that_hit_into_the_front_right_cell():
     pose = _front_pose().unsqueeze(0)
     intrinsic = _intrinsic().unsqueeze(0)
@@ -213,6 +237,49 @@ def test_front_models_match_the_grid_and_train_a_step():
         model.zero_grad(set_to_none=True)
 
 
+def test_backbone_batchnorm_is_frozen_and_decoder_is_groupnorm():
+    pytest = __import__("pytest")
+    pytest.importorskip("torchvision")
+    model = FrontBaseline(
+        variant="ipm",
+        backbone="resnet18",
+        pretrained=False,
+        channels=8,
+        image_hw=(64, 176),
+        ipm="backward",
+    )
+    model.train()
+    batch_norms = [module for module in model.encoder.modules() if isinstance(module, torch.nn.BatchNorm2d)]
+    assert batch_norms
+    assert all(not module.training for module in batch_norms)
+    assert all(module.weight is not None and not module.weight.requires_grad for module in batch_norms)
+    assert all(module.bias is not None and not module.bias.requires_grad for module in batch_norms)
+    running = batch_norms[0].running_mean.detach().clone()
+    images = torch.randn(2, 1, 3, 64, 176)
+    intrinsics = torch.zeros(2, 1, 3, 3)
+    intrinsics[:, :, 0, 0] = 80
+    intrinsics[:, :, 1, 1] = 80
+    intrinsics[:, :, 0, 2] = 88
+    intrinsics[:, :, 1, 2] = 32
+    intrinsics[:, :, 2, 2] = 1
+    extrinsics = _front_pose().view(1, 1, 4, 4).expand(2, 1, 4, 4).contiguous()
+    train_logits = model(images, intrinsics, extrinsics)
+    assert torch.equal(batch_norms[0].running_mean, running)
+    model.eval()
+    eval_logits = model(images, intrinsics, extrinsics)
+    torch.testing.assert_close(train_logits, eval_logits)
+    view = FrontBaseline(
+        variant="view_transform",
+        backbone="tiny",
+        pretrained=False,
+        channels=16,
+        image_hw=(64, 176),
+    )
+    assert any(isinstance(module, torch.nn.GroupNorm) for module in view.decoder.modules())
+    assert not any(isinstance(module, torch.nn.BatchNorm2d) for module in view.decoder.modules())
+    assert not any(isinstance(module, torch.nn.BatchNorm2d) for module in view.view.modules())
+
+
 def test_resnet18_and_efficientnet_stride_without_downloading_weights():
     pytest = __import__("pytest")
     pytest.importorskip("torchvision")
@@ -240,6 +307,7 @@ def test_phase2_config_is_front_only_and_debug_stays_six_cameras():
     overfit = load_config(ROOT / "configs" / "phase2_overfit.yaml")
     overfit_view = load_config(ROOT / "configs" / "phase2_overfit_view.yaml")
     assert overfit["model"]["kind"] == "ipm"
+    assert phase2["model"]["ipm"] == overfit["model"]["ipm"] == "backward"
     assert overfit_view["model"]["kind"] == "view_transform"
     assert overfit["data"]["max_samples"] == overfit_view["data"]["max_samples"] == 4
     assert overfit["train"]["epochs"] == overfit_view["train"]["epochs"] == 1000

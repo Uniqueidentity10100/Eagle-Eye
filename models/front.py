@@ -1,11 +1,13 @@
 """Front-camera baselines that share one BEV decoder.
 
-ipm drops backbone features onto z = 0 with the real intrinsic and extrinsic.
-view_transform flattens the feature-map height and learns a map onto BEV
-rows, then resamples the width. Image width is flipped first: image left is
-ego +y, and BEV columns grow with ego +y, so the left side of the picture
-has to land on the high column index. Both heads emit vehicle and drivable
-logits on the same 200×200 grid.
+ipm projects each BEV cell into the front camera and bilinear-samples the
+feature map (model.ipm: backward). model.ipm: forward keeps the older
+feature-to-ground splat. view_transform flattens the feature-map height and
+learns a map onto BEV rows, then resamples the width. That map is a linear
+layer with no BatchNorm; the shared decoder normalizes with GroupNorm.
+Image width is flipped first: image left is ego +y, and BEV columns grow
+with ego +y, so the left side of the picture has to land on the high column
+index. Both heads emit vehicle and drivable logits on the same 200×200 grid.
 """
 
 from __future__ import annotations
@@ -17,12 +19,16 @@ import torch.nn.functional as F
 from data.geometry import grid_size
 from models.bev_head import BEVHead
 from models.encoder import Encoder
-from models.ipm import ipm_sample
+from models.ipm import ipm_backward, ipm_sample
 from models.lss import default_extrinsics, default_intrinsics
 
 
 class ViewTransformer(nn.Module):
-    """MLP from a flattened image column to one BEV column, then a width resize."""
+    """MLP from a flattened image column to one BEV column, then a width resize.
+
+    No BatchNorm. The shared BEV decoder applies GroupNorm, so train and eval
+    agree on this map.
+    """
 
     def __init__(self, in_channels: int, feat_h: int, bev_h: int, bev_w: int, out_channels: int) -> None:
         super().__init__()
@@ -52,11 +58,15 @@ class FrontBaseline(nn.Module):
         x_bound=(-50.0, 50.0, 0.5),
         y_bound=(-50.0, 50.0, 0.5),
         num_classes: int = 2,
+        ipm: str = "backward",
     ) -> None:
         super().__init__()
         if variant not in ("ipm", "view_transform"):
             raise ValueError(f"variant must be ipm or view_transform, got {variant}")
+        if ipm not in ("backward", "forward"):
+            raise ValueError(f"ipm must be backward or forward, got {ipm}")
         self.variant = variant
+        self.ipm = ipm
         self.x_bound = tuple(float(value) for value in x_bound)
         self.y_bound = tuple(float(value) for value in y_bound)
         self.encoder = Encoder(backbone, channels, pretrained)
@@ -96,7 +106,8 @@ class FrontBaseline(nn.Module):
                 raise ValueError(f"intrinsics must be {(batch, 1, 3, 3)}, got {tuple(intrinsics.shape)}")
             if extrinsics.shape != (batch, 1, 4, 4):
                 raise ValueError(f"extrinsics must be {(batch, 1, 4, 4)}, got {tuple(extrinsics.shape)}")
-            bev = ipm_sample(features, intrinsics[:, 0], extrinsics[:, 0], self.image_hw, self.x_bound, self.y_bound)
+            sample = ipm_backward if self.ipm == "backward" else ipm_sample
+            bev = sample(features, intrinsics[:, 0], extrinsics[:, 0], self.image_hw, self.x_bound, self.y_bound)
         else:
             bev = self.view(features)
         return self.decoder(bev)
@@ -113,4 +124,5 @@ def build_front(cfg: dict) -> FrontBaseline:
         x_bound=tuple(cfg["bev"]["x_bound"]),
         y_bound=tuple(cfg["bev"]["y_bound"]),
         num_classes=len(cfg["classes"]),
+        ipm=str(model_cfg.get("ipm", "backward")),
     )

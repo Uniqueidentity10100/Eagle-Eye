@@ -36,15 +36,21 @@ that file is refused. Training loads the npz and does not touch the map.
 ## How IPM works
 
 The encoder (ResNet-18 or EfficientNet-B0, ImageNet weights, cut at stride 8)
-emits a feature per coarse pixel. That pixel is the center of its cell in the
-resized image. The intrinsic turns the pixel into a ray in the OpenCV camera
-(x right, y down, z forward). The extrinsic, the same `ego_from_camera` the
-dataset stores, puts the ray in ego. The hit on z = 0 is the ground point.
-Rays that point up, or that meet the plane behind the camera, are dropped.
-Hits are averaged into the 200×200 grid. A small conv decoder then predicts
-two logit channels. The rear half of the grid has no front-camera evidence;
-the decoder can only bleed a little from neighboring cells. That is expected,
-and it is why overall vehicle IoU sits well below a 6-camera model.
+emits a feature per coarse pixel. Backbone batch-norm stays in eval mode on
+the ImageNet running statistics, and its scale and bias are not trained, so
+a training step and `eval.py` see the same features. The BEV decoder uses
+GroupNorm. The view transformer is a linear map with no batch-norm; it goes
+through that same decoder. Phase 1's small backbone is GroupNorm already, so
+this is the default for every phase.
+
+The default projection is backward IPM (`model.ipm: backward`). Each BEV cell
+center on z = 0 is transformed into the front camera with the stored
+`ego_from_camera` and the intrinsic. Bilinear sampling reads the feature map
+there. Cells that project outside the image, or behind the camera, are zero.
+`model.ipm: forward` keeps the older ray splat: each feature-cell center is
+cast onto z = 0 and averaged into the bin it hits. At stride 8 that splat
+only fills about 187 cells, so the forward overfit could not paint most
+vehicles. The rear half of the grid still has no front-camera evidence.
 
 ## How the view transformer works
 
@@ -116,6 +122,11 @@ python train.py --config configs/phase2_overfit.yaml --max-steps 2000 --no-resum
 python train.py --config configs/phase2_overfit_view.yaml --max-steps 2000 --no-resume
 ```
 
+The numbers in this section are the forward ray splat (`model.ipm: forward`),
+with backbone batch-norm still updating on batches of two. That is why the
+training log and `eval.py` disagreed. Backward IPM with frozen batch-norm is
+the default (`model.ipm: backward`).
+
 The view transformer clears the 0.8 vehicle target. At step 2000, `model.eval()`
 (the mode `eval.py` uses) scores vehicle 0.840 and drivable 0.939 on the full
 grid, and vehicle 0.820 and drivable 0.961 inside the wedge. The training log
@@ -168,21 +179,29 @@ LSS_CONFIG=configs/phase2_view.yaml CHECKPOINT_DIR=/scratch/$USER/lss-phase2-vie
 The run logs loss, vehicle IoU, drivable IoU, learning rate, and a panel of
 the camera, the ground truth, and the prediction.
 
-Eval on the official val split. Threshold 0.5 on the full grid is the headline
-number, plus a sweep for the best threshold, distance bands 0–20 m, 20–35 m,
-and 35–50 m, and day/night/rain from the scene description. Day means the
-description does not contain "night". Rain is not exclusive of day or night.
-Front-camera configs also report IoU on cells between the left and right
-image-border rays, in front of the camera, and within 50 m of the ego
-(`utils/visibility.py`). The alignment figure draws those same two borders.
-That visible-region number is not the headline. A JSON file is written under
-`results/` and a row is appended to `results/results.md`.
+Eval on the official val split, on gpu-short, not on a login node.
+`scripts/eval_phase2.sbatch` refuses to run outside SLURM. Threshold 0.5 on
+the full grid is the headline number, plus a sweep for the best threshold,
+distance bands 0–20 m, 20–35 m, and 35–50 m, and day/night/rain from the
+scene description. Day means the description does not contain "night". Rain
+is not exclusive of day or night. Front-camera configs also report IoU on
+cells between the left and right image-border rays, in front of the camera,
+and within 50 m of the ego (`utils/visibility.py`). The alignment figure
+draws those same two borders. That visible-region number is not the headline.
+A JSON file is written under `results/` and a row is appended to
+`results/results.md`.
 
 ```bash
-python eval.py --config configs/phase2_front.yaml \
-  --checkpoint /scratch/$USER/lss-phase2-ipm/last.pt
-python eval.py --config configs/phase2_view.yaml \
-  --checkpoint /scratch/$USER/lss-phase2-view/last.pt
+mkdir -p outputs/slurm
+sbatch scripts/eval_phase2.sbatch
+```
+
+View transformer checkpoint:
+
+```bash
+LSS_CONFIG=configs/phase2_view.yaml \
+CHECKPOINT=/scratch/$USER/lss-phase2-view/last.pt \
+  sbatch scripts/eval_phase2.sbatch
 ```
 
 Swap `model.backbone` to `efficientnet_b0` for the other ImageNet encoder.
