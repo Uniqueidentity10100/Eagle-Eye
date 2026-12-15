@@ -1,0 +1,28 @@
+# Match pytorch-cuda to the Explorer CUDA module before you create this env.
+# Documented modules (`module avail cuda`): cuda/12.1.1, cuda/12.3.0, cuda/12.8.0.
+# pytorch-cuda=12.1 pairs with `module load cuda/12.1.1`, which is the toolkit
+# the Explorer PyTorch guide loads. The wheel ships its own CUDA runtime; do not
+# put a different libcudart ahead of it on LD_LIBRARY_PATH. If you load
+# cuda/12.3.0 or cuda/12.8.0 instead, change pytorch-cuda to that version and
+# recreate the env. A mismatch shows up as torch.cuda.is_available() == False
+# or "CUDA driver version is insufficient" (the driver in nvidia-smi must be
+# new enough for the toolkit you picked).
+name: lss
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pytorch=2.5.1
+  - pytorch-cuda=12.1
+  - numpy
+  - matplotlib
+  - pyyaml
+  - tqdm
+  - pytest
+  - opencv
+  - pip
+  - pip:
+      - nuscenes-devkit
+      - wandb

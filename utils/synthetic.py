@@ -1,0 +1,24 @@
+"""Synthetic batches for CUDA smoke tests before nuScenes is on disk."""
+
+from __future__ import annotations
+
+import torch
+
+from data.geometry import grid_size
+from models.lss import default_extrinsics, default_intrinsics
+
+
+def synthetic_batch(cfg: dict, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    batch = int(cfg["train"]["batch_size"])
+    height, width = (int(value) for value in cfg["data"]["image_size"])
+    cameras = len(cfg["data"]["cameras"])
+    images = torch.randn(batch, cameras, 3, height, width, device=device)
+    intrinsics = default_intrinsics(batch, cameras, height, width, device, images.dtype)
+    extrinsics = default_extrinsics(batch, cameras, device, images.dtype)
+    rows, cols = grid_size(cfg["bev"]["x_bound"], cfg["bev"]["y_bound"])
+    target = torch.zeros(batch, 2, rows, cols, device=device)
+    row0, row1 = rows // 2 - 8, rows // 2 + 8
+    col0, col1 = cols // 2 - 8, cols // 2 + 8
+    target[:, 0, row0:row1, col0:col1] = 1.0
+    target[:, 1, rows // 5 : 4 * rows // 5, cols // 5 : 4 * cols // 5] = 1.0
+    return images, intrinsics, extrinsics, target

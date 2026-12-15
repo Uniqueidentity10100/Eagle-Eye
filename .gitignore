@@ -1,0 +1,19 @@
+checkpoints/
+wandb/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+**/.ipynb_checkpoints/
+*.pth
+*.pt
+outputs/
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+.venv/
+
+# Local nuScenes drop. A bare `data/` rule would also hide the Python package,
+# so only the payload is ignored and data/*.py stays tracked.
+data/*
+!data/*.py

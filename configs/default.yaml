@@ -1,0 +1,38 @@
+# nuScenes Lift-Splat-Shoot, Phase 1 defaults.
+# data.root and train.checkpoint_dir expand ${USER}. Override without editing:
+#   NUSCENES_ROOT=/projects/<lab>/nuscenes
+#   CHECKPOINT_DIR=/scratch/$USER/lss-checkpoints
+seed: 42
+data:
+  root: /scratch/${USER}/nuscenes
+  version: v1.0-mini
+  cameras:
+    - CAM_FRONT
+    - CAM_FRONT_RIGHT
+    - CAM_FRONT_LEFT
+    - CAM_BACK
+    - CAM_BACK_LEFT
+    - CAM_BACK_RIGHT
+  image_size: [128, 352]  # height, width
+  num_workers: 4
+classes:
+  - vehicle
+  - drivable
+bev:
+  # 0.5 m cells over [-50, 50] is 200 by 200. Row grows with ego +x, col with ego +y.
+  x_bound: [-50.0, 50.0, 0.5]
+  y_bound: [-50.0, 50.0, 0.5]
+  d_bound: [1.0, 45.0, 1.0]
+model:
+  backbone_channels: 64
+  context_channels: 64
+train:
+  batch_size: 4
+  lr: 0.0001
+  epochs: 20
+  amp: true
+  save_every: 100
+  checkpoint_dir: /scratch/${USER}/lss-checkpoints
+wandb:
+  enabled: false
+  project: lss-nuscenes

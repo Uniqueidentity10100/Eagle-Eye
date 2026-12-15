@@ -1,0 +1,68 @@
+"""Config loading. Paths expand ${USER} and optional ${SCRATCH}."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import yaml
+
+from data.layout import CAMERAS
+
+
+def expand_path(text: str) -> str:
+    user = os.environ.get("USER") or "user"
+    scratch = os.environ.get("SCRATCH") or f"/scratch/{user}"
+    expanded = text.replace("${USER}", user).replace("$USER", user)
+    expanded = expanded.replace("${SCRATCH}", scratch).replace("$SCRATCH", scratch)
+    return os.path.expanduser(os.path.expandvars(expanded))
+
+
+def _expand(value):
+    if isinstance(value, str):
+        return expand_path(value)
+    if isinstance(value, list):
+        return [_expand(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _expand(item) for key, item in value.items()}
+    return value
+
+
+def load_config(path: str | Path) -> dict:
+    config_path = Path(path)
+    if not config_path.is_file():
+        raise FileNotFoundError(f"config not found: {config_path}")
+    with config_path.open() as handle:
+        cfg = yaml.safe_load(handle)
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{config_path} did not contain a YAML mapping")
+    cfg = _expand(cfg)
+    root_override = os.environ.get("NUSCENES_ROOT")
+    if root_override:
+        cfg["data"]["root"] = expand_path(root_override)
+    checkpoint_override = os.environ.get("CHECKPOINT_DIR")
+    if checkpoint_override:
+        cfg["train"]["checkpoint_dir"] = expand_path(checkpoint_override)
+    _validate(cfg)
+    return cfg
+
+
+def _validate(cfg: dict) -> None:
+    if cfg.get("classes") != ["vehicle", "drivable"]:
+        raise ValueError("classes must be [vehicle, drivable] so channel 0 is vehicle and channel 1 is drivable")
+    cameras = cfg["data"]["cameras"]
+    if list(cameras) != list(CAMERAS):
+        raise ValueError(f"data.cameras must be {list(CAMERAS)}")
+    image_size = cfg["data"]["image_size"]
+    if len(image_size) != 2 or int(image_size[0]) < 8 or int(image_size[1]) < 8:
+        raise ValueError(f"data.image_size must be [height, width] of at least 8, got {image_size}")
+    for key in ("x_bound", "y_bound", "d_bound"):
+        bound = cfg["bev"][key]
+        if len(bound) != 3:
+            raise ValueError(f"bev.{key} must be [min, max, step]")
+    if int(cfg["train"]["batch_size"]) < 1:
+        raise ValueError("train.batch_size must be positive")
+    if float(cfg["train"]["lr"]) <= 0:
+        raise ValueError("train.lr must be positive")
+    if int(cfg["train"]["epochs"]) < 1:
+        raise ValueError("train.epochs must be positive")

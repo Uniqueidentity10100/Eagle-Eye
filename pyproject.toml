@@ -1,0 +1,9 @@
+[project]
+name = "lss-nuscenes"
+version = "0.1.0"
+description = "Lift-Splat-Shoot vehicle and drivable BEV segmentation on nuScenes"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

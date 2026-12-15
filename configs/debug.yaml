@@ -1,0 +1,36 @@
+# Short GPU-debug config. Same 200x200 grid and six cameras as default.yaml,
+# with a smaller image, fewer depth bins, and no DataLoader workers.
+# Override data.root with NUSCENES_ROOT and checkpoints with CHECKPOINT_DIR.
+seed: 0
+data:
+  root: /scratch/${USER}/nuscenes
+  version: v1.0-mini
+  cameras:
+    - CAM_FRONT
+    - CAM_FRONT_RIGHT
+    - CAM_FRONT_LEFT
+    - CAM_BACK
+    - CAM_BACK_LEFT
+    - CAM_BACK_RIGHT
+  image_size: [64, 176]  # height, width
+  num_workers: 0
+classes:
+  - vehicle
+  - drivable
+bev:
+  x_bound: [-50.0, 50.0, 0.5]
+  y_bound: [-50.0, 50.0, 0.5]
+  d_bound: [4.0, 20.0, 4.0]
+model:
+  backbone_channels: 32
+  context_channels: 32
+train:
+  batch_size: 1
+  lr: 0.0001
+  epochs: 1
+  amp: true
+  save_every: 20
+  checkpoint_dir: /scratch/${USER}/lss-checkpoints-debug
+wandb:
+  enabled: false
+  project: lss-nuscenes
