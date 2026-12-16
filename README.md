@@ -20,10 +20,22 @@ keyframe ego, which is the frame used for both the splat and the targets.
 A keyframe loads all six cameras, resizes them, and scales the intrinsics to
 match. Vehicle boxes whose category starts with `vehicle.` are drawn into
 channel 0. Drivable area comes from map expansion polygons (exteriors filled,
-holes punched) in channel 1. Row index grows with ego +x and column index
-grows with ego +y, 0.5 m cells over [−50 m, 50 m], so the grid is 200×200.
-Missing metadata or a missing `maps/expansion/<location>.json` raises before
-any label is guessed.
+holes punched) in channel 1.
+
+The stored grid is ego-frame at the lidar keyframe. x is forward, y is left.
+Row 0 is behind the vehicle (ego x = −50 m) and row 199 is forward (ego x just
+below +50 m). Column 0 is ego-right (ego y = −50 m) and column 199 is ego-left
+(ego y just below +50 m), because the column index grows with ego +y. A cell
+`(row, col)` covers x in `[−50 + row·0.5, −50 + (row+1)·0.5)` and y in
+`[−50 + col·0.5, −50 + (col+1)·0.5)`. The point 10 m forward and 5 m left
+falls in row 120, column 110. Cells are 0.5 m over [−50 m, 50 m], so the grid is
+200×200. The `.npz` files keep this layout. They are not flipped.
+
+Every picture of that grid uses the same display flip, `utils.bev_vis.display_bev`:
+flip up-down and left-right, so forward is up and ego left is on the left of
+the image, matching the camera photo. That path is wandb (`prediction_panel`),
+`tools/visualize.py`, and `tools/visualize_alignment.py`. Missing metadata or a
+missing `maps/expansion/<location>.json` raises before any label is guessed.
 
 ### Model (`models/`)
 
@@ -42,25 +54,32 @@ uses AdamW, BCE-with-logits (a cell can be both vehicle and drivable), and
 AMP when CUDA is on. Checkpoints land in `last.pt` and are loaded automatically
 on the next start. `--dummy` runs the same step on synthetic batches so the
 GPU path can be smoked before the dataset arrives. `eval.py` prints
-`vehicle_iou` and `drivable_iou`. An empty class (nothing predicted and
-nothing labeled) scores 1.
+`vehicle_iou` and `drivable_iou` on the full grid. For a front-camera run it
+also prints the same IoU inside the ground wedge, out to 50 m. An empty class
+(nothing predicted and nothing labeled) scores 1.
 
 ### Tools
 
 `tools/check_layout.py` prints PRESENT or MISSING for the metadata tables,
 camera folders, and map expansion. The process exits non-zero only when the
 requested split's required tables are absent. `tools/visualize.py` writes a
-six-camera contact sheet of the resized training images and a BEV target PNG
-(forward is up; red vehicle, green drivable).
+six-camera contact sheet of the resized training images and a BEV target PNG.
+The PNG uses the display flip above: forward is up, ego left is image left.
+Red is vehicle, green is drivable.
 
 ### Cluster scripts
 
 `scripts/smoke_cuda.sh` only prints `torch.cuda.is_available()` and the device
 name. `scripts/debug_gpu_short.sbatch` is a 2-hour gpu-short job.
-`scripts/train_gpu.sbatch` is an 8-hour gpu job that resubmits itself with
-`sbatch --dependency=afterany` so the walltime does not end the run. Stop that
-chain with `scancel` on the printed `CHAIN_JOB`, or `touch` the `STOP` file
-named in the script. Neither script will train if it is started outside SLURM.
+`scripts/eval_phase2.sbatch` is the Phase 2 val eval on that same gpu-short
+partition, so evaluation is not run on a login node. The full trainval chain
+is `bash scripts/run_phase2_full.sh` from the repo root on a login node; it
+only submits jobs. `bash scripts/status_phase2.sh` shows the queue and the
+current step. `scripts/train_gpu.sbatch`
+is an 8-hour gpu job that resubmits itself with `sbatch --dependency=afterany`
+so the walltime does not end the run. Stop that chain with `scancel` on the
+printed `CHAIN_JOB`, or `touch` the `STOP` file named in the script. The
+training and eval scripts refuse to start outside SLURM.
 
 ## Explorer
 
@@ -162,6 +181,13 @@ Expected layout:
 Switch `configs/default.yaml` `data.version` from `v1.0-mini` to `v1.0-trainval`
 after the full tables are in place. Map expansion is required for drivable
 targets on either split.
+
+## Phase 2
+
+Phase 2 is the front-camera baseline that later stages have to beat. The grid,
+the label rules, and the commands live in `docs/phase2.md`. On Explorer, from
+the repo root, `bash scripts/run_phase2_full.sh` submits the cache, both
+training runs, val eval, and the results table.
 
 ## Commands
 

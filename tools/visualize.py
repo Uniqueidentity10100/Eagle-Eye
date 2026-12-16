@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from data.dataset import NuScenesBEVDataset
+from utils.bev_vis import bev_color
 from utils.config import load_config
 
 
@@ -65,11 +66,7 @@ def main() -> None:
     fig.savefig(cameras_path, dpi=120)
     plt.close(fig)
 
-    vehicle = np.flipud(target[0])
-    drivable = np.flipud(target[1])
-    rgb = np.zeros((*vehicle.shape, 3), dtype=np.float32)
-    rgb[..., 1] = drivable
-    rgb[..., 0] = np.maximum(rgb[..., 0], vehicle)
+    rgb = bev_color(target)
     fig, axis = plt.subplots(figsize=(6, 6))
     axis.imshow(rgb, origin="upper")
     axis.set_title("BEV target: forward is up, ego left is image left\nred vehicle, green drivable")

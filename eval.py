@@ -1,10 +1,18 @@
-"""IoU for vehicle and drivable logits. --dummy uses one synthetic batch."""
+"""IoU for vehicle and drivable logits.
+
+--dummy scores one synthetic batch and prints the two Phase 1 lines.
+A real split also reports the best threshold, radial distance bands, and
+day/night/rain slices from the scene description, then appends results/results.md.
+"""
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -18,11 +26,15 @@ from data.dataset import build_dataloader
 from models.lss import build_model
 from utils.checkpoint import load_checkpoint, prepare_checkpoint_dir
 from utils.config import load_config
-from utils.metrics import binary_counts, format_iou, iou_from_counts
+from utils.metrics import binary_counts, distance_masks, format_iou, iou_from_counts
+from utils.visibility import frustum_mask
+from utils.results import write_results
+from utils.scene import scene_tags
 from utils.seed import set_seed
 from utils.synthetic import synthetic_batch
 
 log = logging.getLogger("eval")
+THRESHOLDS = tuple(round(0.05 * step, 2) for step in range(1, 20))
 
 
 def parse_args() -> argparse.Namespace:
@@ -30,13 +42,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", default="configs/default.yaml")
     parser.add_argument("--checkpoint", default=None, help="Checkpoint to load. Defaults to last.pt when it exists")
     parser.add_argument("--dummy", action="store_true", help="Score one synthetic batch; nuScenes is not read")
+    parser.add_argument("--results-dir", default="results", help="Where to write the JSON snapshot and results.md")
     return parser.parse_args()
 
 
-def autocast(enabled: bool):
+def autocast(enabled: bool, dtype: torch.dtype | None = None):
     if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
-        return torch.amp.autocast(device_type="cuda", enabled=enabled)
-    return torch.cuda.amp.autocast(enabled=enabled)
+        kwargs = {"device_type": "cuda", "enabled": enabled}
+        if dtype is not None:
+            kwargs["dtype"] = dtype
+        return torch.amp.autocast(**kwargs)
+    return torch.cuda.amp.autocast(enabled=enabled, dtype=dtype or torch.float16)
 
 
 def resolve_checkpoint(args, cfg) -> Path | None:
@@ -54,21 +70,73 @@ def load_model(cfg, path: Path | None, device: torch.device):
     model = build_model(cfg).to(device)
     if path is None:
         log.info("no checkpoint found; scoring the randomly initialized model")
-        return model
+        return model, {}
     state = load_checkpoint(path, device)
+    saved_kind = str((state.get("config") or {}).get("model", {}).get("kind", "lss"))
+    kind = str(cfg.get("model", {}).get("kind", "lss"))
+    if saved_kind != kind:
+        raise RuntimeError(
+            f"Checkpoint {path} was trained as model.kind={saved_kind}, but this config is {kind}."
+        )
     try:
         model.load_state_dict(state["model"])
     except RuntimeError as exc:
         raise RuntimeError(f"Checkpoint {path} does not match this config. {exc}") from exc
     log.info("loaded %s (step=%s epoch=%s)", path, state.get("step"), state.get("epoch"))
-    return model
+    return model, state
 
 
-def score_batch(model, images, intrinsics, extrinsics, target, amp: bool):
+def score_batch(model, images, intrinsics, extrinsics, target, amp: bool, amp_dtype):
     with torch.no_grad():
-        with autocast(amp):
+        with autocast(amp, amp_dtype):
             logits = model(images, intrinsics, extrinsics)
-    return binary_counts(logits.float(), target)
+    return logits.float()
+
+
+class CountBook:
+    """Running intersection and union for one slice, at one or more thresholds."""
+
+    def __init__(self, thresholds: tuple[float, ...]) -> None:
+        self.thresholds = thresholds
+        self.intersection = {threshold: None for threshold in thresholds}
+        self.union = {threshold: None for threshold in thresholds}
+        self.samples = 0
+
+    def add(self, logits: torch.Tensor, target: torch.Tensor, mask: torch.Tensor | None = None) -> None:
+        self.samples += int(logits.shape[0])
+        for threshold in self.thresholds:
+            inter, uni = binary_counts(logits, target, threshold=threshold, mask=mask)
+            if self.intersection[threshold] is None:
+                self.intersection[threshold] = inter
+                self.union[threshold] = uni
+            else:
+                self.intersection[threshold] = self.intersection[threshold] + inter
+                self.union[threshold] = self.union[threshold] + uni
+
+    def iou(self, threshold: float) -> torch.Tensor | None:
+        if self.samples == 0 or self.intersection[threshold] is None:
+            return None
+        return iou_from_counts(self.intersection[threshold], self.union[threshold])
+
+    def best(self) -> list[dict]:
+        chosen = []
+        for class_index in range(2):
+            winner = None
+            for threshold in self.thresholds:
+                scores = self.iou(threshold)
+                if scores is None:
+                    continue
+                value = float(scores[class_index])
+                if winner is None or value > winner["iou"]:
+                    winner = {"threshold": threshold, "iou": value}
+            chosen.append(winner or {"threshold": None, "iou": None})
+        return chosen
+
+
+def _pair(scores: torch.Tensor | None) -> dict:
+    if scores is None:
+        return {"vehicle": None, "drivable": None}
+    return {"vehicle": float(scores[0]), "drivable": float(scores[1])}
 
 
 def main() -> None:
@@ -78,36 +146,109 @@ def main() -> None:
     set_seed(cfg["seed"])
     log.info("config:\n%s", yaml.safe_dump(cfg, sort_keys=False))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    kind = str(cfg.get("model", {}).get("kind", "lss"))
+    amp_dtype = torch.bfloat16 if kind in ("ipm", "view_transform") and str(cfg["train"].get("amp_dtype", "bf16")) == "bf16" else None
     amp = bool(cfg["train"]["amp"]) and device.type == "cuda"
     checkpoint = resolve_checkpoint(args, cfg)
-    model = load_model(cfg, checkpoint, device)
+    model, ckpt_state = load_model(cfg, checkpoint, device)
     model.eval()
-    intersection = None
-    union = None
     if args.dummy:
         images, intrinsics, extrinsics, target = synthetic_batch(cfg, device)
-        intersection, union = score_batch(model, images, intrinsics, extrinsics, target, amp)
+        logits = score_batch(model, images, intrinsics, extrinsics, target, amp, amp_dtype)
+        scores = iou_from_counts(*binary_counts(logits, target))
+        print(format_iou(cfg["classes"], scores))
+        return
+
+    if checkpoint is None:
+        raise FileNotFoundError(
+            "eval of real data needs a checkpoint. Train first, or pass --checkpoint, or use --dummy."
+        )
+    bands = distance_masks(cfg["bev"]["x_bound"], cfg["bev"]["y_bound"], device=device)
+    overall = CountBook(THRESHOLDS)
+    visible = CountBook((0.5,))
+    front_only = list(cfg["data"]["cameras"]) == ["CAM_FRONT"]
+    image_hw = (int(cfg["data"]["image_size"][0]), int(cfg["data"]["image_size"][1]))
+    by_distance = {name: CountBook((0.5,)) for name in bands}
+    by_condition = {name: CountBook((0.5,)) for name in ("day", "night", "rain")}
+    loader = build_dataloader(cfg, "val", shuffle=False)
+    for batch in loader:
+        images = batch["images"].to(device)
+        intrinsics = batch["intrinsics"].to(device)
+        extrinsics = batch["extrinsics"].to(device)
+        logits = score_batch(model, images, intrinsics, extrinsics, batch["target"].to(device), amp, amp_dtype)
+        target = batch["target"].to(device)
+        overall.add(logits, target)
+        if front_only:
+            visible.add(
+                logits,
+                target,
+                frustum_mask(
+                    intrinsics[:, 0],
+                    extrinsics[:, 0],
+                    image_hw,
+                    cfg["bev"]["x_bound"],
+                    cfg["bev"]["y_bound"],
+                ),
+            )
+        for name, mask in bands.items():
+            by_distance[name].add(logits, target, mask)
+        descriptions = batch["scene_description"]
+        for index, description in enumerate(descriptions):
+            tags = scene_tags(description)
+            for name, flagged in tags.items():
+                if flagged:
+                    by_condition[name].add(logits[index : index + 1], target[index : index + 1])
+    if overall.samples == 0:
+        raise RuntimeError("validation split produced no batches")
+
+    at_half = overall.iou(0.5)
+    visible_at_half = visible.iou(0.5) if front_only else None
+    print(format_iou(cfg["classes"], at_half))
+    if visible_at_half is None:
+        print("visible_iou n/a")
     else:
-        if checkpoint is None:
-            raise FileNotFoundError(
-                "eval of real data needs a checkpoint. Train first, or pass --checkpoint, or use --dummy."
-            )
-        loader = build_dataloader(cfg, "val", shuffle=False)
-        for batch in loader:
-            inter, uni = score_batch(
-                model,
-                batch["images"].to(device),
-                batch["intrinsics"].to(device),
-                batch["extrinsics"].to(device),
-                batch["target"].to(device),
-                amp,
-            )
-            intersection = inter if intersection is None else intersection + inter
-            union = uni if union is None else union + uni
-        if intersection is None:
-            raise RuntimeError("validation split produced no batches")
-    scores = iou_from_counts(intersection, union)
-    print(format_iou(cfg["classes"], scores))
+        print("visible " + format_iou(cfg["classes"], visible_at_half).replace("\n", " "))
+    best = overall.best()
+    print(f"vehicle_best_iou {best[0]['iou']:.6f} at {best[0]['threshold']}")
+    print(f"drivable_best_iou {best[1]['iou']:.6f} at {best[1]['threshold']}")
+    for name, book in by_distance.items():
+        scores = book.iou(0.5)
+        print(f"distance_{name} " + format_iou(cfg["classes"], scores).replace("\n", " "))
+    for name, book in by_condition.items():
+        scores = book.iou(0.5)
+        if scores is None:
+            print(f"{name}_iou n/a samples 0")
+            continue
+        print(f"{name} " + format_iou(cfg["classes"], scores).replace("\n", " ") + f" samples {book.samples}")
+
+    run_name = str((cfg.get("run") or {}).get("name") or kind)
+    payload = {
+        "when": datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z").strip(),
+        "run": run_name,
+        "model": kind,
+        "split": f"{cfg['data']['version']}/val",
+        "checkpoint": str(checkpoint),
+        "samples": overall.samples,
+        "iou_0.5": _pair(at_half),
+        "iou_visible_0.5": _pair(visible_at_half),
+        "best_threshold": {"vehicle": best[0], "drivable": best[1]},
+        "distance_iou_0.5": {name: _pair(book.iou(0.5)) for name, book in by_distance.items()},
+        "condition_iou_0.5": {
+            name: {**_pair(book.iou(0.5)), "samples": book.samples} for name, book in by_condition.items()
+        },
+        "commit": str(ckpt_state.get("git_commit") or "unknown"),
+        "seed": ckpt_state.get("seed", cfg.get("seed")),
+    }
+    json_path, table_path = write_results(Path(args.results_dir), payload)
+    log.info("wrote %s and appended %s", json_path, table_path)
+    extra = os.environ.get("EVAL_JSON")
+    if not extra and checkpoint is not None:
+        extra = str(checkpoint.parent / "eval.json")
+    if extra:
+        dest = Path(extra)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(payload, indent=2) + "\n")
+        log.info("wrote %s", dest)
 
 
 if __name__ == "__main__":
