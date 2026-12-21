@@ -29,6 +29,7 @@ from data.geometry import (
     transform_points,
 )
 from data.layout import CAMERAS, MAP_LOCATIONS, require_metadata
+from data.subset import parse_blobs, sample_files_present
 from data.targets import VEHICLE_CATEGORIES, annotation_kept
 
 log = logging.getLogger(__name__)
@@ -59,6 +60,8 @@ class NuScenesBEVDataset(Dataset):
         cache_dir: str | None = None,
         max_samples: int | None = None,
         augment: dict | None = None,
+        require_present_files: bool = False,
+        blobs=None,
     ) -> None:
         allowed = (CAMERAS, ("CAM_FRONT",))
         if tuple(cameras) not in allowed:
@@ -81,6 +84,12 @@ class NuScenesBEVDataset(Dataset):
         self.cache_dir = cache_dir or None
         self.augment = augment
         self._cache_miss_warned = False
+        self.blobs = parse_blobs(blobs)
+        if self.blobs and version != "v1.0-trainval":
+            raise ValueError("data.blobs is only valid with version v1.0-trainval")
+        # Blob archives are not labeled in the metadata. After a partial extract,
+        # a missing keyframe file is how a sample outside the subset shows up.
+        self.require_present_files = bool(require_present_files or self.blobs)
         require_metadata(self.root, version)
         try:
             from nuscenes.nuscenes import NuScenes
@@ -99,6 +108,8 @@ class NuScenesBEVDataset(Dataset):
             scene = self.nusc.get("scene", sample["scene_token"])
             if scene["name"] not in scenes:
                 continue
+            if self.require_present_files and not sample_files_present(self.nusc, sample, self.cameras):
+                continue
             self.tokens.append(sample["token"])
             log_record = self.nusc.get("log", scene["log_token"])
             locations.add(log_record["location"])
@@ -107,7 +118,13 @@ class NuScenesBEVDataset(Dataset):
                 raise ValueError("max_samples must be positive")
             self.tokens = self.tokens[: int(max_samples)]
         if not self.tokens:
-            raise RuntimeError(f"no {version} samples in split {split_name} under {self.root}")
+            hint = ""
+            if self.require_present_files:
+                hint = (
+                    " No keyframe had both the requested camera files and LIDAR_TOP on disk. "
+                    "Extract the matching nuScenes archives into this dataroot."
+                )
+            raise RuntimeError(f"no {version} samples in split {split_name} under {self.root}.{hint}")
         unknown = sorted(locations - set(MAP_LOCATIONS))
         if unknown:
             raise RuntimeError(f"nuScenes log locations are not in the map expansion: {unknown}")
@@ -345,12 +362,20 @@ class NuScenesBEVDataset(Dataset):
         }
 
 
-def build_dataloader(cfg: dict, split: str, shuffle: bool, generator: torch.Generator | None = None) -> DataLoader:
-    """DataLoader for one split. pin_memory is on only when CUDA is available."""
+def sample_limit(data_cfg: dict, split: str) -> int | None:
+    """Train uses max_samples. Val uses max_val_samples when that key is set."""
+    if split == "val" and data_cfg.get("max_val_samples") is not None:
+        return int(data_cfg["max_val_samples"])
+    value = data_cfg.get("max_samples")
+    return None if value is None else int(value)
+
+
+def dataset_from_config(cfg: dict, split: str, *, for_cache: bool = False) -> NuScenesBEVDataset:
+    """Build one split. Cache jobs keep every present sample; loaders may cap."""
     data_cfg = cfg["data"]
     labels = cfg.get("labels") or {}
     categories = labels.get("categories")
-    dataset = NuScenesBEVDataset(
+    return NuScenesBEVDataset(
         root=data_cfg["root"],
         version=data_cfg["version"],
         split=split,
@@ -361,15 +386,25 @@ def build_dataloader(cfg: dict, split: str, shuffle: bool, generator: torch.Gene
         vehicle_categories=tuple(categories) if categories else None,
         min_visibility=labels.get("min_visibility"),
         cache_dir=labels.get("cache_dir"),
-        max_samples=data_cfg.get("max_samples"),
-        augment=cfg.get("augment") if split == "train" else None,
+        max_samples=None if for_cache else sample_limit(data_cfg, split),
+        augment=None if for_cache or split != "train" else cfg.get("augment"),
+        require_present_files=bool(data_cfg.get("require_present_files")),
+        blobs=data_cfg.get("blobs"),
     )
+
+
+def build_dataloader(cfg: dict, split: str, shuffle: bool, generator: torch.Generator | None = None) -> DataLoader:
+    """DataLoader for one split. pin_memory is on only when CUDA is available."""
+    from utils.device import pin_memory
+
+    data_cfg = cfg["data"]
+    dataset = dataset_from_config(cfg, split, for_cache=False)
     workers = int(data_cfg["num_workers"])
     loader_kwargs = {
         "batch_size": int(cfg["train"]["batch_size"]),
         "shuffle": shuffle,
         "num_workers": workers,
-        "pin_memory": torch.cuda.is_available(),
+        "pin_memory": pin_memory(),
         "generator": generator,
     }
     # Persistent workers and a small prefetch keep the GPU fed after the

@@ -187,7 +187,9 @@ targets on either split.
 Phase 2 is the front-camera baseline that later stages have to beat. The grid,
 the label rules, and the commands live in `docs/phase2.md`. On Explorer, from
 the repo root, `bash scripts/run_phase2_full.sh` submits the cache, both
-training runs, val eval, and the results table.
+training runs, val eval, and the results table. On a MacBook Air, the same
+comparison runs locally with `bash scripts/run_phase2_local.sh`; see
+`docs/phase2_local.md`.
 
 ## Commands
 

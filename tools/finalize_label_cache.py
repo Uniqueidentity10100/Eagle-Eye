@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from data.cache import label_spec, read_meta, sample_path, write_manifest
-from data.dataset import NuScenesBEVDataset
+from data.dataset import dataset_from_config
 from utils.config import load_config
 
 log = logging.getLogger("finalize-cache")
@@ -49,19 +49,7 @@ def main() -> None:
             raise SystemExit(
                 f"{split} meta.json does not match this config.\ncache: {found}\nconfig: {spec}"
             )
-        dataset = NuScenesBEVDataset(
-            root=cfg["data"]["root"],
-            version=version,
-            split=split,
-            cameras=cfg["data"]["cameras"],
-            image_size=tuple(cfg["data"]["image_size"]),
-            x_bound=tuple(cfg["bev"]["x_bound"]),
-            y_bound=tuple(cfg["bev"]["y_bound"]),
-            vehicle_categories=categories,
-            min_visibility=min_visibility,
-            cache_dir=cache_dir,
-            augment=None,
-        )
+        dataset = dataset_from_config(cfg, split, for_cache=True)
         missing = [
             token
             for token in dataset.tokens

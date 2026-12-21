@@ -1,0 +1,21 @@
+# Apple Silicon Mac. Do not add pytorch-cuda; that package is the Explorer GPU build.
+# Create with:
+#   conda env create -f requirements/environment-mac.yml
+#   conda activate lss-mac
+name: lss-mac
+channels:
+  - pytorch
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pytorch
+  - torchvision
+  - numpy
+  - matplotlib
+  - pyyaml
+  - tqdm
+  - pytest
+  - pip
+  - pip:
+      - opencv-python-headless
+      - nuscenes-devkit

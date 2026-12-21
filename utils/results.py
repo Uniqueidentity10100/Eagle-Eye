@@ -41,6 +41,7 @@ Rows are appended by `eval.py`. `@0.5` is the full grid, which is the headline m
 `visible` is the same threshold inside the front-camera ground wedge, out to 50 m.
 Distance bands and day/night/rain are full-grid slices. Rain is not exclusive of day or night.
 `commit` is the git hash recorded when the run started. `seed` is the training seed.
+A local Mac run keeps these columns and marks `run` with `[local <device> <subset>]`.
 
 """
 
@@ -71,11 +72,18 @@ def result_row(payload: dict) -> str:
         block = condition.get(name) or {}
         return _cell(block.get(cls))
 
+    run_name = payload["run"]
+    split_name = payload["split"]
+    if payload.get("local"):
+        device = payload.get("device") or "unknown"
+        subset = payload.get("data_subset") or "subset"
+        run_name = f"{run_name} [local {device} {subset}]"
+        split_name = f"{split_name} [local]"
     cells = [
         _cell(payload["when"]),
-        _cell(payload["run"]),
+        _cell(run_name),
         _cell(payload["model"]),
-        _cell(payload["split"]),
+        _cell(split_name),
         _cell(iou["vehicle"]),
         _cell(iou["drivable"]),
         _cell(visible.get("vehicle")),

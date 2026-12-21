@@ -168,6 +168,10 @@ A one-step smoke that does not download ImageNet weights:
 python train.py --config configs/phase2_debug.yaml --dummy --steps 1 --no-resume
 ```
 
+A MacBook Air run, without SLURM, is `bash scripts/run_phase2_local.sh`.
+Setup, the mini download, and the optional trainval blob subset are in
+`docs/phase2_local.md`. The Explorer trainval chain is unchanged.
+
 Full trainval is one command from the repo root on an Explorer login node.
 It only submits jobs. It does not train, cache labels, or import nuScenes
 on that node.

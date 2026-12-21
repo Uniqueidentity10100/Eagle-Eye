@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from data.dataset import NuScenesBEVDataset
+from data.dataset import dataset_from_config
 from utils.bev_vis import bev_color, ego_xy_to_display
 from utils.config import load_config
 from utils.visibility import ground_border
@@ -43,22 +43,7 @@ def main() -> None:
     cfg = load_config(args.config)
     if args.root:
         cfg["data"]["root"] = args.root
-    labels = cfg.get("labels") or {}
-    categories = labels.get("categories")
-    dataset = NuScenesBEVDataset(
-        root=cfg["data"]["root"],
-        version=cfg["data"]["version"],
-        split=args.split,
-        cameras=cfg["data"]["cameras"],
-        image_size=tuple(cfg["data"]["image_size"]),
-        x_bound=tuple(cfg["bev"]["x_bound"]),
-        y_bound=tuple(cfg["bev"]["y_bound"]),
-        vehicle_categories=tuple(categories) if categories else None,
-        min_visibility=labels.get("min_visibility"),
-        cache_dir=labels.get("cache_dir"),
-        max_samples=cfg["data"].get("max_samples"),
-        augment=None,
-    )
+    dataset = dataset_from_config(cfg, args.split, for_cache=False)
     if dataset.cameras != ("CAM_FRONT",):
         raise ValueError("visualize_alignment expects a CAM_FRONT config")
     sample = dataset[args.index]

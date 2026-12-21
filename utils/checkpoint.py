@@ -46,14 +46,23 @@ def git_commit(repo: Path | None = None) -> str:
         return "unknown"
 
 
+def _cpu_byte(tensor):
+    if torch.is_tensor(tensor):
+        return tensor.detach().to("cpu")
+    return tensor
+
+
 def capture_rng_state() -> dict:
     state = {
         "python": random.getstate(),
         "numpy": np.random.get_state(),
-        "torch": torch.get_rng_state(),
+        "torch": _cpu_byte(torch.get_rng_state()),
     }
     if torch.cuda.is_available():
-        state["cuda"] = torch.cuda.get_rng_state_all()
+        state["cuda"] = [_cpu_byte(item) for item in torch.cuda.get_rng_state_all()]
+    mps = getattr(torch.backends, "mps", None)
+    if mps is not None and mps.is_available() and hasattr(torch, "mps") and hasattr(torch.mps, "get_rng_state"):
+        state["mps"] = _cpu_byte(torch.mps.get_rng_state())
     return state
 
 
@@ -62,9 +71,20 @@ def restore_rng_state(state: dict) -> None:
         return
     random.setstate(state["python"])
     np.random.set_state(state["numpy"])
-    torch.set_rng_state(state["torch"])
+    # Checkpoints loaded with map_location=mps/cuda move these ByteTensors.
+    # torch.set_rng_state only accepts a CPU ByteTensor.
+    torch.set_rng_state(_cpu_byte(state["torch"]))
     if state.get("cuda") and torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(state["cuda"])
+        torch.cuda.set_rng_state_all([_cpu_byte(item) for item in state["cuda"]])
+    mps = getattr(torch.backends, "mps", None)
+    if (
+        state.get("mps") is not None
+        and mps is not None
+        and mps.is_available()
+        and hasattr(torch, "mps")
+        and hasattr(torch.mps, "set_rng_state")
+    ):
+        torch.mps.set_rng_state(_cpu_byte(state["mps"]))
 
 
 def save_checkpoint(

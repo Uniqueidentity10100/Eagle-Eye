@@ -17,8 +17,13 @@ import logging
 import os
 import signal
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
+
+# Must be set before the first MPS op. IPM's grid_sample backward is CPU-only
+# on current Apple builds; the fallback keeps the rest of the step on MPS.
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 import torch
 import torch.nn.functional as F
@@ -35,6 +40,7 @@ from models.lss import build_model
 from utils.bev_vis import prediction_panel
 from utils.checkpoint import git_commit, prepare_checkpoint_dir, restore_checkpoint, save_checkpoint
 from utils.config import load_config
+from utils.device import amp_settings, autocast, describe_device, make_scaler, non_blocking, select_device
 from utils.loss import BEVLoss
 from utils.metrics import binary_counts, iou_from_counts
 from utils.schedule import cosine_warmup_lr
@@ -53,21 +59,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-steps", type=int, default=None, help="Cap optimizer steps in this process")
     parser.add_argument("--no-resume", action="store_true", help="Ignore last.pt in the checkpoint dir")
     return parser.parse_args()
-
-
-def make_scaler(enabled: bool):
-    if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
-        return torch.amp.GradScaler("cuda", enabled=enabled)
-    return torch.cuda.amp.GradScaler(enabled=enabled)
-
-
-def autocast(enabled: bool, dtype: torch.dtype | None = None):
-    if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
-        kwargs = {"device_type": "cuda", "enabled": enabled}
-        if dtype is not None:
-            kwargs["dtype"] = dtype
-        return torch.amp.autocast(**kwargs)
-    return torch.cuda.amp.autocast(enabled=enabled, dtype=dtype or torch.float16)
 
 
 def maybe_wandb(cfg: dict, dummy: bool):
@@ -100,12 +91,13 @@ def run_step(
     amp_dtype: torch.dtype | None = None,
 ):
     images, intrinsics, extrinsics, target = batch
-    images = images.to(device, non_blocking=True)
-    intrinsics = intrinsics.to(device, non_blocking=True)
-    extrinsics = extrinsics.to(device, non_blocking=True)
-    target = target.to(device, non_blocking=True)
+    async_copy = non_blocking(device)
+    images = images.to(device, non_blocking=async_copy)
+    intrinsics = intrinsics.to(device, non_blocking=async_copy)
+    extrinsics = extrinsics.to(device, non_blocking=async_copy)
+    target = target.to(device, non_blocking=async_copy)
     optimizer.zero_grad(set_to_none=True)
-    with autocast(amp, amp_dtype):
+    with autocast(amp, amp_dtype, device):
         logits = model(images, intrinsics, extrinsics)
         if criterion is None:
             loss = F.binary_cross_entropy_with_logits(logits, target)
@@ -166,6 +158,9 @@ def write_progress(path: Path, progress: dict, cfg: dict, commit: str) -> None:
         "git_commit": commit,
         "seed": int(cfg["seed"]),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "device": progress.get("device"),
+        "eta_hours": progress.get("eta_hours"),
+        "seconds_per_step": progress.get("seconds_per_step"),
     }
     path.write_text(json.dumps(payload, indent=2, allow_nan=True) + "\n")
 
@@ -199,9 +194,9 @@ def main() -> None:
     log.info("config:\n%s", yaml.safe_dump(cfg, sort_keys=False))
     rows, cols = grid_size(cfg["bev"]["x_bound"], cfg["bev"]["y_bound"])
     log.info("BEV grid %d x %d classes %s", rows, cols, cfg["classes"])
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    amp = bool(cfg["train"]["amp"]) and device.type == "cuda"
-    log.info("device %s amp %s", device, amp)
+    device = select_device()
+    amp, amp_dtype = amp_settings(cfg, device)
+    log.info("device %s", describe_device(device, amp, amp_dtype))
 
     commit_now = git_commit(ROOT)
     if saved_run is None:
@@ -211,6 +206,9 @@ def main() -> None:
             "seed": int(cfg["seed"]),
             "started": now_iso(),
             "config_snapshot": cfg,
+            "device": device.type,
+            "amp": amp,
+            "amp_dtype": None if amp_dtype is None else str(amp_dtype).replace("torch.", ""),
         }
     else:
         record = saved_run
@@ -226,15 +224,11 @@ def main() -> None:
     front = kind in ("ipm", "view_transform")
     weight_decay = float(cfg["train"].get("weight_decay", 0.01))
     optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg["train"]["lr"]), weight_decay=weight_decay)
-    amp_dtype = None
     criterion = None
     grad_clip = None
-    if front and str(cfg["train"].get("amp_dtype", "bf16")) == "bf16":
-        amp_dtype = torch.bfloat16
-        # bf16 does not need loss scaling. A fp16 GradScaler would underflow it.
-        scaler = make_scaler(False)
-    else:
-        scaler = make_scaler(amp)
+    # bf16 does not need loss scaling. A fp16 GradScaler would underflow it.
+    # MPS and CPU stay unscaled even when autocast uses fp16.
+    scaler = make_scaler(amp, device, amp_dtype)
     if front:
         criterion = BEVLoss(
             pos_weight_vehicle=float(cfg["train"].get("pos_weight_vehicle", 5.0)),
@@ -252,13 +246,14 @@ def main() -> None:
     target_steps = int(target_steps) if target_steps else None
     schedule_total = {"value": None}
     sched = {"warmup_steps": warmup_steps, "base_lr": base_lr, "min_lr": min_lr}
-    progress = {"epoch": 0, "batch_in_epoch": 0, "step": 0}
+    progress = {"epoch": 0, "batch_in_epoch": 0, "step": 0, "device": device.type}
     if last_path.is_file() and not args.no_resume:
         state = restore_checkpoint(last_path, model, optimizer, scaler, device)
         progress = {
             "epoch": int(state["epoch"]),
             "batch_in_epoch": int(state["batch_in_epoch"]),
             "step": int(state["step"]),
+            "device": device.type,
         }
         saved_schedule = state.get("schedule") or {}
         if int(saved_schedule.get("total_steps") or 0) > 0:
@@ -408,6 +403,10 @@ def main() -> None:
 
         ran = 0
         save_every = max(1, int(cfg["train"]["save_every"]))
+        estimate_after = int(cfg["train"].get("estimate_after_steps", 0) or 0)
+        timed_steps = 0
+        timed_started = None
+        eta_logged = False
         if schedule_total["value"] is None and target_steps:
             schedule_total["value"] = int(target_steps)
         for epoch in range(progress["epoch"], int(cfg["train"]["epochs"])):
@@ -488,6 +487,28 @@ def main() -> None:
                 progress["batch_in_epoch"] = batch_idx + 1
                 progress["epoch"] = epoch
                 ran += 1
+                if estimate_after > 0 and not eta_logged:
+                    if timed_started is None:
+                        timed_started = time.perf_counter()
+                    else:
+                        timed_steps += 1
+                    if timed_steps >= estimate_after:
+                        elapsed = max(1e-6, time.perf_counter() - timed_started)
+                        seconds = elapsed / timed_steps
+                        remaining = 0
+                        if target_steps is not None:
+                            remaining = max(0, int(target_steps) - int(progress["step"]))
+                        hours = remaining * seconds / 3600.0
+                        progress["seconds_per_step"] = seconds
+                        progress["eta_hours"] = hours
+                        log.info(
+                            "ETA after %d steps: %.3f s/step, about %.2f hours remaining (%d steps left)",
+                            estimate_after,
+                            seconds,
+                            hours,
+                            remaining,
+                        )
+                        eta_logged = True
                 write_progress(progress_path, progress, cfg, provenance_commit)
                 if progress["step"] % save_every == 0:
                     persist(last_path)

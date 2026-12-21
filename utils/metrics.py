@@ -33,8 +33,9 @@ def binary_counts(
             )
         prediction = prediction & spatial
         ground_truth = ground_truth & spatial
-    intersection = (prediction & ground_truth).flatten(2).sum(dim=(0, 2)).to(torch.float64)
-    union = (prediction | ground_truth).flatten(2).sum(dim=(0, 2)).to(torch.float64)
+    # MPS has no float64. Count on the device, then keep the totals on CPU.
+    intersection = (prediction & ground_truth).flatten(2).sum(dim=(0, 2)).cpu().to(torch.float64)
+    union = (prediction | ground_truth).flatten(2).sum(dim=(0, 2)).cpu().to(torch.float64)
     return intersection, union
 
 

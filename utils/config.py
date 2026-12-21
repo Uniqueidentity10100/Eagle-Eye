@@ -43,8 +43,32 @@ def load_config(path: str | Path) -> dict:
     checkpoint_override = os.environ.get("CHECKPOINT_DIR")
     if checkpoint_override:
         cfg["train"]["checkpoint_dir"] = expand_path(checkpoint_override)
+    _apply_local_overrides(cfg)
     _validate(cfg)
     return cfg
+
+
+def _apply_local_overrides(cfg: dict) -> None:
+    """Env overrides used by the Mac launcher. Cluster configs ignore them."""
+    run = cfg.get("run") or {}
+    if not bool(run.get("local")):
+        return
+    version = os.environ.get("LSS_LOCAL_VERSION")
+    if version:
+        cfg["data"]["version"] = version
+    blobs = os.environ.get("LSS_LOCAL_BLOBS")
+    if blobs:
+        from data.subset import parse_blobs
+
+        cfg["data"]["blobs"] = parse_blobs(blobs)
+        cfg["data"]["require_present_files"] = True
+        cfg["data"]["version"] = "v1.0-trainval"
+    max_val = os.environ.get("LSS_MAX_VAL_SAMPLES")
+    if max_val:
+        cfg["data"]["max_val_samples"] = int(max_val)
+    steps = os.environ.get("LSS_LOCAL_STEPS")
+    if steps:
+        cfg["train"]["steps"] = int(steps)
 
 
 def _validate(cfg: dict) -> None:
@@ -82,3 +106,15 @@ def _validate(cfg: dict) -> None:
         raise ValueError("train.epochs must be positive")
     if cfg["train"].get("steps") is not None and int(cfg["train"]["steps"]) < 1:
         raise ValueError("train.steps must be positive")
+    data = cfg["data"]
+    if data.get("max_val_samples") is not None and int(data["max_val_samples"]) < 1:
+        raise ValueError("data.max_val_samples must be positive")
+    if data.get("blobs") not in (None, "", []):
+        from data.subset import parse_blobs
+
+        parse_blobs(data.get("blobs"))
+        if data.get("version") != "v1.0-trainval":
+            raise ValueError("data.blobs is only valid with version v1.0-trainval")
+    amp_dtype = str(cfg["train"].get("amp_dtype", "bf16")).lower()
+    if amp_dtype not in ("bf16", "bfloat16", "fp16", "float16", "half", "fp32", "float32", "none"):
+        raise ValueError(f"train.amp_dtype must be bf16, fp16, or fp32, got {amp_dtype}")

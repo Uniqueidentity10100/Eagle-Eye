@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from data.dataset import NuScenesBEVDataset
+from data.dataset import dataset_from_config
 from utils.config import load_config
 
 log = logging.getLogger("precompute")
@@ -44,19 +44,7 @@ def main() -> None:
         raise ValueError(f"{args.config} has no labels.cache_dir")
     if not labels.get("categories") or labels.get("min_visibility") is None:
         raise ValueError("labels.categories and labels.min_visibility are required to precompute")
-    dataset = NuScenesBEVDataset(
-        root=cfg["data"]["root"],
-        version=cfg["data"]["version"],
-        split=args.split,
-        cameras=cfg["data"]["cameras"],
-        image_size=tuple(cfg["data"]["image_size"]),
-        x_bound=tuple(cfg["bev"]["x_bound"]),
-        y_bound=tuple(cfg["bev"]["y_bound"]),
-        vehicle_categories=tuple(labels["categories"]),
-        min_visibility=int(labels["min_visibility"]),
-        cache_dir=labels["cache_dir"],
-        augment=None,
-    )
+    dataset = dataset_from_config(cfg, args.split, for_cache=True)
     written = dataset.write_cache(shard_index=args.shard_index, num_shards=args.num_shards)
     log.info(
         "cached %d new %s samples for %s (shard %d/%d)",

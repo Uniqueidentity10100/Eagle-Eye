@@ -1,0 +1,74 @@
+# Local Phase 2 IPM run for a MacBook Air. No SLURM, no CUDA.
+# Defaults fit v1.0-mini, 8 GB of unified memory, and a small disk:
+# 128x352 images, batch 2, no worker processes, 4000 steps.
+# Override the data root with NUSCENES_ROOT. For a trainval blob subset:
+#   LSS_LOCAL_BLOBS=1-2 LSS_MAX_VAL_SAMPLES=200 bash scripts/run_phase2_local.sh
+# Device is chosen at runtime: CUDA, then MPS, then CPU. AMP stays on only
+# when that device actually supports the requested dtype; otherwise fp32.
+seed: 42
+run:
+  name: phase2-local-ipm
+  local: true
+data:
+  root: ${HOME}/nuscenes
+  version: v1.0-mini
+  cameras:
+    - CAM_FRONT
+  image_size: [128, 352]
+  num_workers: 0
+  require_present_files: true
+classes:
+  - vehicle
+  - drivable
+labels:
+  cache_dir: outputs/local/bev-cache
+  min_visibility: 2
+  categories:
+    - vehicle.car
+    - vehicle.truck
+    - vehicle.bus
+    - vehicle.trailer
+    - vehicle.construction
+bev:
+  x_bound: [-50.0, 50.0, 0.5]
+  y_bound: [-50.0, 50.0, 0.5]
+  d_bound: [1.0, 45.0, 1.0]
+model:
+  kind: ipm
+  ipm: backward
+  backbone: resnet18
+  pretrained: true
+  channels: 64
+augment:
+  enabled: true
+  brightness: 0.2
+  contrast: 0.2
+  saturation: 0.2
+  crop_scale: [0.85, 1.0]
+train:
+  batch_size: 2
+  lr: 0.0002
+  min_lr: 0.000001
+  weight_decay: 0.01
+  # Mini train is a few hundred keyframes. 4000 steps is several passes and
+  # finishes in a few hours on MPS once the loader is warm. The run prints a
+  # measured ETA after the first 50 steps.
+  steps: 4000
+  epochs: 40
+  warmup_steps: 100
+  amp: true
+  amp_dtype: bf16
+  grad_clip: 1.0
+  pos_weight_vehicle: 5.0
+  vehicle_loss_weight: 1.0
+  drivable_loss_weight: 1.0
+  focal: false
+  focal_gamma: 2.0
+  save_every: 25
+  save_epochs: false
+  estimate_after_steps: 50
+  log_images_every: 0
+  checkpoint_dir: outputs/local/ipm
+wandb:
+  enabled: false
+  project: lss-nuscenes

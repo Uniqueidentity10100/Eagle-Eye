@@ -15,6 +15,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
 import torch
 import yaml
 
@@ -24,8 +26,10 @@ if str(ROOT) not in sys.path:
 
 from data.dataset import build_dataloader
 from models.lss import build_model
+from data.subset import subset_name
 from utils.checkpoint import load_checkpoint, prepare_checkpoint_dir
 from utils.config import load_config
+from utils.device import amp_settings, autocast, describe_device, non_blocking, select_device
 from utils.metrics import binary_counts, distance_masks, format_iou, iou_from_counts
 from utils.visibility import frustum_mask
 from utils.results import write_results
@@ -44,15 +48,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dummy", action="store_true", help="Score one synthetic batch; nuScenes is not read")
     parser.add_argument("--results-dir", default="results", help="Where to write the JSON snapshot and results.md")
     return parser.parse_args()
-
-
-def autocast(enabled: bool, dtype: torch.dtype | None = None):
-    if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
-        kwargs = {"device_type": "cuda", "enabled": enabled}
-        if dtype is not None:
-            kwargs["dtype"] = dtype
-        return torch.amp.autocast(**kwargs)
-    return torch.cuda.amp.autocast(enabled=enabled, dtype=dtype or torch.float16)
 
 
 def resolve_checkpoint(args, cfg) -> Path | None:
@@ -86,9 +81,9 @@ def load_model(cfg, path: Path | None, device: torch.device):
     return model, state
 
 
-def score_batch(model, images, intrinsics, extrinsics, target, amp: bool, amp_dtype):
+def score_batch(model, images, intrinsics, extrinsics, target, amp: bool, amp_dtype, device):
     with torch.no_grad():
-        with autocast(amp, amp_dtype):
+        with autocast(amp, amp_dtype, device):
             logits = model(images, intrinsics, extrinsics)
     return logits.float()
 
@@ -145,16 +140,17 @@ def main() -> None:
     cfg = load_config(args.config)
     set_seed(cfg["seed"])
     log.info("config:\n%s", yaml.safe_dump(cfg, sort_keys=False))
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = select_device()
     kind = str(cfg.get("model", {}).get("kind", "lss"))
-    amp_dtype = torch.bfloat16 if kind in ("ipm", "view_transform") and str(cfg["train"].get("amp_dtype", "bf16")) == "bf16" else None
-    amp = bool(cfg["train"]["amp"]) and device.type == "cuda"
+    amp, amp_dtype = amp_settings(cfg, device)
+    log.info("device %s", describe_device(device, amp, amp_dtype))
     checkpoint = resolve_checkpoint(args, cfg)
     model, ckpt_state = load_model(cfg, checkpoint, device)
     model.eval()
+    async_copy = non_blocking(device)
     if args.dummy:
         images, intrinsics, extrinsics, target = synthetic_batch(cfg, device)
-        logits = score_batch(model, images, intrinsics, extrinsics, target, amp, amp_dtype)
+        logits = score_batch(model, images, intrinsics, extrinsics, target, amp, amp_dtype, device)
         scores = iou_from_counts(*binary_counts(logits, target))
         print(format_iou(cfg["classes"], scores))
         return
@@ -172,11 +168,11 @@ def main() -> None:
     by_condition = {name: CountBook((0.5,)) for name in ("day", "night", "rain")}
     loader = build_dataloader(cfg, "val", shuffle=False)
     for batch in loader:
-        images = batch["images"].to(device)
-        intrinsics = batch["intrinsics"].to(device)
-        extrinsics = batch["extrinsics"].to(device)
-        logits = score_batch(model, images, intrinsics, extrinsics, batch["target"].to(device), amp, amp_dtype)
-        target = batch["target"].to(device)
+        images = batch["images"].to(device, non_blocking=async_copy)
+        intrinsics = batch["intrinsics"].to(device, non_blocking=async_copy)
+        extrinsics = batch["extrinsics"].to(device, non_blocking=async_copy)
+        target = batch["target"].to(device, non_blocking=async_copy)
+        logits = score_batch(model, images, intrinsics, extrinsics, target, amp, amp_dtype, device)
         overall.add(logits, target)
         if front_only:
             visible.add(
@@ -221,7 +217,9 @@ def main() -> None:
             continue
         print(f"{name} " + format_iou(cfg["classes"], scores).replace("\n", " ") + f" samples {book.samples}")
 
-    run_name = str((cfg.get("run") or {}).get("name") or kind)
+    run_cfg = cfg.get("run") or {}
+    run_name = str(run_cfg.get("name") or kind)
+    local = bool(run_cfg.get("local"))
     payload = {
         "when": datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z").strip(),
         "run": run_name,
@@ -229,6 +227,9 @@ def main() -> None:
         "split": f"{cfg['data']['version']}/val",
         "checkpoint": str(checkpoint),
         "samples": overall.samples,
+        "local": local,
+        "device": device.type,
+        "data_subset": subset_name(cfg) if local else None,
         "iou_0.5": _pair(at_half),
         "iou_visible_0.5": _pair(visible_at_half),
         "best_threshold": {"vehicle": best[0], "drivable": best[1]},
