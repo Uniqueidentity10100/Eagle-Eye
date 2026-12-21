@@ -141,10 +141,28 @@ def test_sigterm_saves_and_exits_2(tmp_path):
     assert (tmp_path / "last.pt").is_file()
     assert not (tmp_path / "DONE").exists()
     assert not (tmp_path / "STOP").exists()
-    before = _load(tmp_path)["step"]
+    saved = _load(tmp_path)
+    before = saved["step"]
     assert before >= 1
+    optimizer_steps = [
+        int(slot["step"])
+        for slot in saved["optimizer"]["state"].values()
+        if "step" in slot
+    ]
+    assert optimizer_steps
+    assert all(step == before for step in optimizer_steps)
+    progress = json.loads((tmp_path / "progress.json").read_text())
+    assert progress["step"] == before
     _train(tmp_path, ["--steps", "1", "--max-steps", "1"])
-    assert _load(tmp_path)["step"] == before + 1
+    resumed = _load(tmp_path)
+    assert resumed["step"] == before + 1
+    resumed_steps = [
+        int(slot["step"])
+        for slot in resumed["optimizer"]["state"].values()
+        if "step" in slot
+    ]
+    assert resumed_steps
+    assert all(step == resumed["step"] for step in resumed_steps)
 
 
 def test_shards_cover_every_index_once():

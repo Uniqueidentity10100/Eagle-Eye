@@ -4,9 +4,11 @@ Phase 1 owns the loop, the seed, AMP, and checkpoint resume. It does not
 define later-phase experiment grids.
 
 A checkpoint restores the model, optimizer, AMP scaler, step, cosine
-schedule, and RNG. SIGTERM (the SLURM walltime signal) saves that state and
-exits 2, which is not a failed run: the next chunk resumes. Reaching
-``train.steps`` or the end of the epoch loop writes ``DONE`` and exits 0.
+schedule, and RNG. SIGTERM (the SLURM walltime signal) and SIGINT only set
+a stop flag. The current iteration finishes, then the consistent state is
+saved and the process exits 2, which is not a failed run: the next chunk
+resumes. Reaching ``train.steps`` or the end of the epoch loop writes
+``DONE`` and exits 0.
 """
 
 from __future__ import annotations
@@ -312,14 +314,34 @@ def main() -> None:
 
     run = maybe_wandb(cfg, args.dummy)
 
+    stop = {"requested": False, "signum": None}
+
     def handle_signal(signum, _frame) -> None:
-        # Exit 2, not 0. SLURM walltime sends SIGTERM; the next chunk resumes.
-        # A real exception still exits 1 and the sbatch script stops the chain.
-        log.info("signal %s: saving %s and exiting 2", signum, last_path)
-        try:
-            persist(last_path)
-        except Exception:
-            log.exception("could not save %s after signal %s", last_path, signum)
+        # Do not save or exit here. A signal can arrive between optimizer.step()
+        # and the progress counters, and a mid-iteration checkpoint would resume
+        # one step behind the weights. The training loop saves after the
+        # iteration finishes. A second signal means the caller wants out now.
+        if stop["requested"]:
+            log.warning("signal %s arrived while a stop was already pending; exiting 2", signum)
+            raise SystemExit(2)
+        stop["requested"] = True
+        stop["signum"] = signum
+        log.warning(
+            "signal %s: finishing the current iteration, then saving %s and exiting 2",
+            signum,
+            last_path,
+        )
+
+    def stop_if_requested() -> None:
+        if not stop["requested"]:
+            return
+        persist(last_path)
+        log.info(
+            "stopped on signal %s at step %s; saved %s",
+            stop["signum"],
+            progress["step"],
+            last_path,
+        )
         raise SystemExit(2)
 
     signal.signal(signal.SIGTERM, handle_signal)
@@ -349,6 +371,7 @@ def main() -> None:
             model.train()
             ran = 0
             for _ in range(args.steps):
+                stop_if_requested()
                 current_lr = base_lr
                 if front:
                     current_lr = apply_schedule(
@@ -399,11 +422,13 @@ def main() -> None:
                 progress["batch_in_epoch"] = 0
                 ran += 1
                 write_progress(progress_path, progress, cfg, provenance_commit)
+                stop_if_requested()
                 if args.max_steps is not None and ran >= args.max_steps:
                     persist(last_path)
                     log.info("stopping after %d step(s) this process", ran)
                     return
             persist(last_path)
+            stop_if_requested()
             return
 
         ran = 0
@@ -420,7 +445,9 @@ def main() -> None:
             model.train()
             for batch_idx, batch in enumerate(tqdm(loader, desc=f"epoch {epoch}")):
                 if batch_idx < skip:
+                    stop_if_requested()
                     continue
+                stop_if_requested()
                 current_lr = base_lr
                 if front:
                     current_lr = apply_schedule(
@@ -491,6 +518,9 @@ def main() -> None:
                 write_progress(progress_path, progress, cfg, provenance_commit)
                 if progress["step"] % save_every == 0:
                     persist(last_path)
+                # Counters now match the optimizer update. A pending walltime
+                # save has to happen here, before DONE or another batch.
+                stop_if_requested()
                 if target_steps is not None and progress["step"] >= target_steps:
                     persist(last_path)
                     mark_done(done_path, progress)
@@ -508,6 +538,7 @@ def main() -> None:
             if bool(cfg["train"].get("save_epochs", True)):
                 epoch_path = ckpt_dir / f"epoch_{epoch:03d}.pt"
                 persist(epoch_path)
+            stop_if_requested()
         persist(last_path)
         mark_done(done_path, progress)
         log.info("finished the epoch budget at step %s", progress["step"])
