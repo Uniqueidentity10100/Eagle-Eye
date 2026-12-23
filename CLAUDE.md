@@ -14,7 +14,7 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 ### Phases
 1. Setup + data sanity check: DONE
 2. Front-camera baselines (backward IPM, MLP view transformer): DONE. Full trainval on Explorer, commit `45c959ab1e7a`, seed 42, eval on `v1.0-trainval/val` (6019 samples).
-3. Full 6-camera LSS model: code ready to launch. Debug the eval-release path on Explorer before the full trainval run.
+3. Full 6-camera LSS model: overfit and eval-release debug done. Full trainval not yet launched.
 4. Ablations (cameras, backbone, resolution)
 5. Temporal fusion (warp past BEV features with ego-motion)
 6. Failure mining (night/rain/crowded, distance bands)
@@ -44,6 +44,15 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 |---|---|---|---|---|
 | Backward IPM | 0.7885 | 0.4416 | 0.9943 | 0.9884 |
 | View transformer | 1.0000 | 1.0000 | 1.0000 | 1.0000 (memorization, expected) |
+| Phase 3 LSS | 0.96–1.00 | 0.90–0.93 | 0.97–1.00 | 0.95 |
+
+Phase 3 overfit: 4 mini samples, 2000 steps, loss 1.43 → 0.05–0.07. Debug chain verified eval-release on real SLURM: spare chunks cancelled in the same second chunk 1 finished, and eval was retargeted.
+
+Frustum coverage on those 4 overfit samples (image 128×352, d_bound 1–45 m, grid ±50 m): mean vehicle 0.459, mean drivable 0.469. Per sample vehicle / drivable: 0.373/0.463, 0.436/0.477, 0.506/0.478, 0.519/0.458. About half of the labeled cells never receive a splat point. Cells beyond 45 m are covered less often (drivable about 0.08–0.13). The decoder still fills many of those cells on the overfit set, which is why IoU is high despite the coverage gap.
+
+ResNet-18 in Phase 3 is BN-frozen and weights-trained, same as Phase 2. Conv weights require grad; BatchNorm stays in eval mode and its affine parameters are not trained.
+
+Mini overfit cache: token `39586f9d59004284a7114a68825e8eec` is mini-train sample 1 of the 4 overfit frames. The cache path includes the version, so `v1.0-mini/train/<token>.npz` is a different file from `v1.0-trainval/train/<token>.npz`. The warning prints only the first miss, and the loader is rebuilt every epoch, so the same token repeats. A complete trainval cache does not satisfy a mini config. Phase 3 trainval uses `v1.0-trainval` and the same label spec as Phase 2; `check_label_cache.py` refuses to launch unless that manifest is complete, so a passing check means every trainval sample hits the cache.
 
 ## Phase 2 trainval results (commit 45c959ab1e7a, seed 42, v1.0-trainval/val, 6019 samples)
 Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM) and 2 h 10 min (view), about 0.2 s/step. Final train-batch visible vehicle IoU for IPM was 0.249 vs 0.288 on val (no overfitting gap). Full table: `results/results.md`.
@@ -76,14 +85,15 @@ Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM)
 - `bash scripts/run_phase2_full.sh`: checks prerequisites, including cached ImageNet weights, submits label cache -> IPM and view-transformer training (3 chained 8 h chunks each, auto-resume) -> eval (gpu-short) -> collect into results/results.md. A STOP file blocks relaunch after a real failure; DONE marks a finished run. The chunk that writes DONE cancels that run's spare chunks and retargets eval onto itself.
 - `bash scripts/status_phase2.sh`: job states, steps, latest IoU, flags NaN or stalled runs.
 - `scripts/eval_phase2.sbatch`: val eval on gpu-short.
-- `bash scripts/check_pretrained_weights.sh`: Phase 2 and later launchers call this before sbatch.
+- `bash scripts/check_pretrained_weights.sh`: bash-only weight check. Phase 2 and later launchers call this before sbatch. Do not start Python on the login node for this check.
 - `bash scripts/run_phase3_debug.sh`: short 3-chunk chain that checks eval-release on real SLURM.
 - `bash scripts/report_phase3_release.sh`: prints sacct for the spare chunks and the eval start time.
 - `bash scripts/run_phase3_full.sh`: six-camera trainval chain. Calls the weight preflight before any submit.
+- `bash scripts/run_phase3_overfit.sh`: submits the 4-sample, 2000-step overfit on gpu-short.
 
 ## Next steps (where we are now)
-1. On Explorer, check out `phase3-lss` and run `bash scripts/run_phase3_debug.sh`. Then `bash scripts/report_phase3_release.sh` and confirm spare chunks are CANCELLED and eval Start follows the DONE chunk.
-2. If that check passes, launch `bash scripts/run_phase3_full.sh`.
+1. Launch `bash scripts/run_phase3_full.sh` on Explorer. The launcher checks the trainval label manifest before submit.
+2. Review val IoU against the Phase 2 IPM baseline.
 
 ## Interview log (bugs worth explaining)
 - BN with batch size 2 broke eval (0.277 -> 0.002 IoU). Fix: frozen backbone BN + GroupNorm decoder.

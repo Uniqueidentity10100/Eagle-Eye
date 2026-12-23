@@ -1,33 +1,104 @@
 #!/bin/bash
 # Refuse to launch training if the ImageNet weights are not already cached.
-# GPU nodes have no outbound internet. This script only hashes files that
-# should already be under TORCH_HOME. It does not download.
+# GPU nodes have no outbound internet. This script is bash-only so the login
+# node does not start Python. It checks the file and the sha256 prefix in the
+# filename. It does not download.
 #
-#   bash scripts/check_pretrained_weights.sh configs/phase2_front.yaml configs/phase2_view.yaml
+#   bash scripts/check_pretrained_weights.sh configs/phase3_lss.yaml
 #
-# Phase 3 should call this same script before sbatch.
+# Phase 2 and Phase 3 launchers call this before sbatch.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export PYTHONNOUSERSITE=1
-CONDA="${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
-PYTHON="${CONDA}/bin/python"
 TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
-export TORCH_HOME
+CHECKPOINT_DIR="${TORCH_HOME}/hub/checkpoints"
 
-if [[ ! -x "${PYTHON}" ]]; then
-  echo "Missing interpreter ${PYTHON}." >&2
-  echo "Create the env on a CPU compute node; see requirements/README.md." >&2
+sha256_hex() {
+  local path="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${path}" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${path}" | awk '{print $1}'
+  else
+    echo "Neither sha256sum nor shasum is available." >&2
+    exit 1
+  fi
+}
+
+yaml_model_field() {
+  local file="$1"
+  local key="$2"
+  awk -v key="${key}" '
+    $0 ~ /^model:[[:space:]]*$/ { in_model=1; next }
+    in_model && $0 ~ /^[^[:space:]#]/ { in_model=0 }
+    in_model && $1 == key ":" { print $2; exit }
+  ' "${file}"
+}
+
+need_resnet=0
+need_efficientnet=0
+if [[ $# -eq 0 ]]; then
+  need_resnet=1
+  need_efficientnet=1
+else
+  for config in "$@"; do
+    if [[ ! -f "${config}" ]]; then
+      echo "Missing config ${config}." >&2
+      exit 1
+    fi
+    pretrained="$(yaml_model_field "${config}" pretrained)"
+    backbone="$(yaml_model_field "${config}" backbone)"
+    if [[ "${pretrained}" != "true" ]]; then
+      continue
+    fi
+    case "${backbone}" in
+      efficientnet_b0) need_efficientnet=1 ;;
+      tiny) ;;
+      ""|resnet18) need_resnet=1 ;;
+      *)
+        echo "Unknown backbone ${backbone} in ${config}." >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
+
+missing=0
+check_one() {
+  local name="$1"
+  local filename="$2"
+  local prefix="$3"
+  local path="${CHECKPOINT_DIR}/${filename}"
+  if [[ ! -f "${path}" ]]; then
+    echo "missing ${name} weights at ${path}" >&2
+    missing=1
+    return
+  fi
+  local digest
+  digest="$(sha256_hex "${path}")"
+  if [[ "${digest}" != "${prefix}"* ]]; then
+    echo "${path} sha256 ${digest} does not start with the filename hash ${prefix}" >&2
+    missing=1
+    return
+  fi
+  echo "${name} ${path} sha256 prefix ${prefix} OK"
+}
+
+if [[ "${need_resnet}" -eq 1 ]]; then
+  check_one resnet18 resnet18-f37072fd.pth f37072fd
+fi
+if [[ "${need_efficientnet}" -eq 1 ]]; then
+  check_one efficientnet_b0 efficientnet_b0_rwightman-7f5810bc.pth 7f5810bc
+fi
+
+if [[ "${missing}" -ne 0 ]]; then
+  echo "Pretrained weights are not ready." >&2
+  echo "GPU nodes have no internet. Cache them on a CPU compute node:" >&2
+  echo "  srun --partition=short --nodes=1 --cpus-per-task=2 --mem=8G --time=00:30:00 --pty /bin/bash" >&2
+  echo "  module load anaconda3/2024.06" >&2
+  echo "  export PYTHONNOUSERSITE=1" >&2
+  echo "  export TORCH_HOME=${TORCH_HOME}" >&2
+  echo '  "${CONDA_PREFIX_LSS:-/scratch/$USER/envs/lss}/bin/python" tools/cache_weights.py' >&2
   exit 1
 fi
-
-args=(tools/cache_weights.py --check --torch-home "${TORCH_HOME}")
-for config in "$@"; do
-  args+=(--config "${config}")
-done
-if [[ $# -eq 0 ]]; then
-  args+=(--config configs/phase2_front.yaml --config configs/phase2_view.yaml)
-fi
-
-"${PYTHON}" "${args[@]}"

@@ -116,8 +116,46 @@ def test_phase3_done_chunk_reuses_release_eval(tmp_path):
     assert "scancel 403" in text
 
 
+def test_lss_resnet_trains_conv_weights_and_freezes_batchnorm():
+    model = LiftSplatShoot(
+        x_bound=BOUNDS,
+        y_bound=BOUNDS,
+        d_bound=(1.0, 5.0, 1.0),
+        backbone_channels=8,
+        context_channels=8,
+        backbone="resnet18",
+        pretrained=False,
+    )
+    model.train()
+    conv = [param for name, param in model.backbone.named_parameters() if param.ndim == 4]
+    batch_norms = [module for module in model.backbone.modules() if isinstance(module, torch.nn.BatchNorm2d)]
+    assert conv and all(param.requires_grad for param in conv)
+    assert batch_norms
+    assert all(not module.training for module in batch_norms)
+    assert all(module.weight is not None and not module.weight.requires_grad for module in batch_norms)
+
+
+def test_check_pretrained_weights_is_bash_only_and_rejects_a_missing_file(tmp_path):
+    script = (ROOT / "scripts" / "check_pretrained_weights.sh").read_text()
+    assert "python" not in script.split("Cache them on a CPU compute node:")[0]
+    assert "sha256sum" in script
+    env = os.environ.copy()
+    env["TORCH_HOME"] = str(tmp_path / "torch")
+    result = subprocess.run(
+        ["bash", "scripts/check_pretrained_weights.sh", "configs/phase3_lss.yaml"],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "resnet18-f37072fd.pth" in result.stderr
+    assert "srun --partition=short" in result.stderr
+
+
 def test_phase3_launchers_check_weights_before_sbatch():
-    for name in ("scripts/run_phase3_full.sh", "scripts/run_phase3_debug.sh"):
+    for name in ("scripts/run_phase3_full.sh", "scripts/run_phase3_debug.sh", "scripts/run_phase3_overfit.sh"):
         text = (ROOT / name).read_text()
         assert "check_pretrained_weights.sh" in text
         assert text.index("check_pretrained_weights.sh") < text.index("sbatch --parsable")
@@ -139,5 +177,8 @@ def test_phase3_launchers_check_weights_before_sbatch():
         "scripts/eval_phase3.sbatch",
         "scripts/collect_phase3.sbatch",
         "scripts/report_phase3_release.sh",
+        "scripts/run_phase3_overfit.sh",
+        "scripts/overfit_phase3.sbatch",
+        "scripts/check_pretrained_weights.sh",
     ):
         subprocess.check_call(["bash", "-n", name], cwd=ROOT)

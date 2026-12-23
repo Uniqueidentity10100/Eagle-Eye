@@ -79,14 +79,33 @@ Clear the debug markers before a second debug submit:
 rm -f /scratch/$USER/lss-phase3-debug/STOP /scratch/$USER/lss-phase3-debug/DONE
 ```
 
+## Overfit
+
+```bash
+bash scripts/run_phase3_overfit.sh
+```
+
+The job prints frustum coverage for the 4 mini samples, trains 2000 steps, and
+scores those samples. On the overfit image size, about half of the labeled
+vehicle and drivable cells receive no frustum point, because the depth bins
+stop at 45 m and the rays are sparse. The decoder can still fill neighboring
+cells, which is why the overfit IoU is high.
+
+The overfit config reads `v1.0-mini`. The Phase 2 cache is `v1.0-trainval`.
+Those directories are separate, so a mini token can miss even when the same
+token exists in the trainval cache. The warning names only the first miss and
+repeats every epoch because the loader is rebuilt.
+
 ## Full trainval
 
 ```bash
 bash scripts/run_phase3_full.sh
 ```
 
-The launcher calls `scripts/check_pretrained_weights.sh` before any `sbatch`.
-It reuses the Phase 2 label cache. Training is three 8-hour chunks, then
+The launcher calls the bash-only `scripts/check_pretrained_weights.sh` before
+any `sbatch`, then `tools/check_label_cache.py`. It reuses the Phase 2
+trainval label cache. A complete manifest means every trainval sample hits
+that cache. Training is three 8-hour chunks, then
 gpu-short eval, then a collector that appends the Phase 3 row to
 `results/results.md` and leaves the Phase 2 rows in place.
 
