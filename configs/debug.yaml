@@ -17,6 +17,15 @@ data:
 classes:
   - vehicle
   - drivable
+labels:
+  cache_dir: /scratch/${USER}/lss-bev-cache
+  min_visibility: 2
+  categories:
+    - vehicle.car
+    - vehicle.truck
+    - vehicle.bus
+    - vehicle.trailer
+    - vehicle.construction
 bev:
   x_bound: [-50.0, 50.0, 0.5]
   y_bound: [-50.0, 50.0, 0.5]

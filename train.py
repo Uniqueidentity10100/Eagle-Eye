@@ -2,14 +2,24 @@
 
 Phase 1 owns the loop, the seed, AMP, and checkpoint resume. It does not
 define later-phase experiment grids.
+
+A checkpoint restores the model, optimizer, AMP scaler, step, cosine
+schedule, and RNG. SIGTERM (the SLURM walltime signal) and SIGINT only set
+a stop flag. The current iteration finishes, then the consistent state is
+saved and the process exits 2, which is not a failed run: the next chunk
+resumes. Reaching ``train.steps`` or the end of the epoch loop writes
+``DONE`` and exits 0.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import os
 import signal
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -24,10 +34,15 @@ if str(ROOT) not in sys.path:
 from data.dataset import build_dataloader
 from data.geometry import grid_size
 from models.lss import build_model
-from utils.checkpoint import prepare_checkpoint_dir, restore_checkpoint, save_checkpoint
+from utils.bev_vis import prediction_panel
+from utils.checkpoint import git_commit, prepare_checkpoint_dir, restore_checkpoint, save_checkpoint
 from utils.config import load_config
+from utils.loss import BEVLoss
+from utils.metrics import binary_counts, iou_from_counts
+from utils.schedule import cosine_warmup_lr
 from utils.seed import set_seed
 from utils.synthetic import synthetic_batch
+from utils.visibility import frustum_mask
 
 log = logging.getLogger("train")
 
@@ -48,15 +63,23 @@ def make_scaler(enabled: bool):
     return torch.cuda.amp.GradScaler(enabled=enabled)
 
 
-def autocast(enabled: bool):
+def autocast(enabled: bool, dtype: torch.dtype | None = None):
     if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
-        return torch.amp.autocast(device_type="cuda", enabled=enabled)
-    return torch.cuda.amp.autocast(enabled=enabled)
+        kwargs = {"device_type": "cuda", "enabled": enabled}
+        if dtype is not None:
+            kwargs["dtype"] = dtype
+        return torch.amp.autocast(**kwargs)
+    return torch.cuda.amp.autocast(enabled=enabled, dtype=dtype or torch.float16)
 
 
 def maybe_wandb(cfg: dict, dummy: bool):
     if dummy or not cfg["wandb"]["enabled"]:
         return None
+    from utils.wandb_net import ensure_wandb_mode
+
+    note = ensure_wandb_mode()
+    if note:
+        log.warning("%s", note)
     try:
         import wandb
     except ImportError as exc:
@@ -67,28 +90,113 @@ def maybe_wandb(cfg: dict, dummy: bool):
     return wandb.init(project=cfg["wandb"]["project"], config=cfg, resume="allow")
 
 
-def run_step(model, optimizer, scaler, batch, device, amp: bool) -> torch.Tensor:
+def run_step(
+    model,
+    optimizer,
+    scaler,
+    batch,
+    device,
+    amp: bool,
+    criterion=None,
+    grad_clip: float | None = None,
+    amp_dtype: torch.dtype | None = None,
+):
     images, intrinsics, extrinsics, target = batch
     images = images.to(device, non_blocking=True)
     intrinsics = intrinsics.to(device, non_blocking=True)
     extrinsics = extrinsics.to(device, non_blocking=True)
     target = target.to(device, non_blocking=True)
     optimizer.zero_grad(set_to_none=True)
-    with autocast(amp):
+    with autocast(amp, amp_dtype):
         logits = model(images, intrinsics, extrinsics)
-        loss = F.binary_cross_entropy_with_logits(logits, target)
+        if criterion is None:
+            loss = F.binary_cross_entropy_with_logits(logits, target)
+        else:
+            loss = criterion(logits, target)
     if not torch.isfinite(loss):
         raise RuntimeError("non-finite loss")
     scaler.scale(loss).backward()
+    if grad_clip is not None and grad_clip > 0:
+        if scaler.is_enabled():
+            scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
     scaler.step(optimizer)
     scaler.update()
-    return loss.detach()
+    return loss.detach(), logits.detach()
+
+
+def apply_schedule(optimizer, step: int, total_steps: int, warmup_steps: int, base_lr: float, min_lr: float) -> float:
+    lr = cosine_warmup_lr(step, total_steps, warmup_steps, base_lr, min_lr)
+    for group in optimizer.param_groups:
+        group["lr"] = lr
+    return lr
+
+
+def log_prediction(run, step: int, every: int, images, target, logits) -> None:
+    if run is None or every <= 0 or step % every != 0:
+        return
+    panel = prediction_panel(
+        images[0, 0].detach().float().cpu().numpy(),
+        target[0].detach().float().cpu().numpy(),
+        logits[0].detach().float().cpu().numpy(),
+    )
+    import wandb
+
+    run.log({"bev_prediction": wandb.Image(panel), "step": step}, commit=False)
+
+
+def write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n")
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def write_progress(path: Path, progress: dict, cfg: dict, commit: str) -> None:
+    payload = {
+        "step": int(progress["step"]),
+        "epoch": int(progress["epoch"]),
+        "batch_in_epoch": int(progress["batch_in_epoch"]),
+        "loss": progress.get("loss"),
+        "vehicle_iou": progress.get("vehicle_iou"),
+        "drivable_iou": progress.get("drivable_iou"),
+        "vehicle_iou_visible": progress.get("vehicle_iou_visible"),
+        "lr": progress.get("lr"),
+        "updated": now_iso(),
+        "git_commit": commit,
+        "seed": int(cfg["seed"]),
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+    }
+    path.write_text(json.dumps(payload, indent=2, allow_nan=True) + "\n")
+
+
+def mark_done(path: Path, progress: dict) -> None:
+    write_json(
+        path,
+        {
+            "step": int(progress["step"]),
+            "epoch": int(progress["epoch"]),
+            "finished": now_iso(),
+        },
+    )
 
 
 def main() -> None:
     args = parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = load_config(args.config)
+    ckpt_dir = prepare_checkpoint_dir(cfg["train"]["checkpoint_dir"], ROOT / "outputs" / "checkpoints")
+    cfg["train"]["checkpoint_dir"] = str(ckpt_dir)
+    run_path = ckpt_dir / "run.json"
+    last_path = ckpt_dir / "last.pt"
+    done_path = ckpt_dir / "DONE"
+    saved_run = None
+    if run_path.is_file() and last_path.is_file() and not args.no_resume:
+        saved_run = json.loads(run_path.read_text())
+        if saved_run.get("seed") is not None:
+            cfg["seed"] = int(saved_run["seed"])
     set_seed(cfg["seed"])
     log.info("config:\n%s", yaml.safe_dump(cfg, sort_keys=False))
     rows, cols = grid_size(cfg["bev"]["x_bound"], cfg["bev"]["y_bound"])
@@ -97,12 +205,55 @@ def main() -> None:
     amp = bool(cfg["train"]["amp"]) and device.type == "cuda"
     log.info("device %s amp %s", device, amp)
 
+    commit_now = git_commit(ROOT)
+    if saved_run is None:
+        record = {
+            "git_commit": commit_now,
+            "config": str(args.config),
+            "seed": int(cfg["seed"]),
+            "started": now_iso(),
+            "config_snapshot": cfg,
+        }
+    else:
+        record = saved_run
+        record["last_resume_commit"] = commit_now
+        record.setdefault("git_commit", commit_now)
+        record.setdefault("config", str(args.config))
+        record.setdefault("seed", int(cfg["seed"]))
+    write_json(run_path, record)
+    provenance_commit = str(record["git_commit"])
+
     model = build_model(cfg).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg["train"]["lr"]))
-    scaler = make_scaler(amp)
-    ckpt_dir = prepare_checkpoint_dir(cfg["train"]["checkpoint_dir"], ROOT / "outputs" / "checkpoints")
-    cfg["train"]["checkpoint_dir"] = str(ckpt_dir)
-    last_path = ckpt_dir / "last.pt"
+    kind = str(cfg.get("model", {}).get("kind", "lss"))
+    front = kind in ("ipm", "view_transform")
+    weight_decay = float(cfg["train"].get("weight_decay", 0.01))
+    optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg["train"]["lr"]), weight_decay=weight_decay)
+    amp_dtype = None
+    criterion = None
+    grad_clip = None
+    if front and str(cfg["train"].get("amp_dtype", "bf16")) == "bf16":
+        amp_dtype = torch.bfloat16
+        # bf16 does not need loss scaling. A fp16 GradScaler would underflow it.
+        scaler = make_scaler(False)
+    else:
+        scaler = make_scaler(amp)
+    if front:
+        criterion = BEVLoss(
+            pos_weight_vehicle=float(cfg["train"].get("pos_weight_vehicle", 5.0)),
+            vehicle_weight=float(cfg["train"].get("vehicle_loss_weight", 1.0)),
+            drivable_weight=float(cfg["train"].get("drivable_loss_weight", 1.0)),
+            focal=bool(cfg["train"].get("focal", False)),
+            focal_gamma=float(cfg["train"].get("focal_gamma", 2.0)),
+        ).to(device)
+        grad_clip = float(cfg["train"].get("grad_clip", 1.0))
+    base_lr = float(cfg["train"]["lr"])
+    min_lr = float(cfg["train"].get("min_lr", base_lr * 0.01))
+    warmup_steps = int(cfg["train"].get("warmup_steps", 0 if not front else 500))
+    log_images_every = int(cfg["train"].get("log_images_every", 0))
+    target_steps = cfg["train"].get("steps")
+    target_steps = int(target_steps) if target_steps else None
+    schedule_total = {"value": None}
+    sched = {"warmup_steps": warmup_steps, "base_lr": base_lr, "min_lr": min_lr}
     progress = {"epoch": 0, "batch_in_epoch": 0, "step": 0}
     if last_path.is_file() and not args.no_resume:
         state = restore_checkpoint(last_path, model, optimizer, scaler, device)
@@ -111,6 +262,13 @@ def main() -> None:
             "batch_in_epoch": int(state["batch_in_epoch"]),
             "step": int(state["step"]),
         }
+        saved_schedule = state.get("schedule") or {}
+        if int(saved_schedule.get("total_steps") or 0) > 0:
+            schedule_total["value"] = int(saved_schedule["total_steps"])
+            sched["warmup_steps"] = int(saved_schedule["warmup_steps"])
+            sched["base_lr"] = float(saved_schedule["base_lr"])
+            sched["min_lr"] = float(saved_schedule["min_lr"])
+            log.info("restored schedule total_steps=%s", schedule_total["value"])
         log.info(
             "resumed %s epoch=%s batch_in_epoch=%s step=%s",
             last_path,
@@ -119,77 +277,271 @@ def main() -> None:
             progress["step"],
         )
 
+    progress_path = ckpt_dir / "progress.json"
+
+    def schedule_payload() -> dict | None:
+        total = schedule_total["value"]
+        if not total or int(total) < 1:
+            return None
+        return {
+            "total_steps": int(total),
+            "warmup_steps": int(sched["warmup_steps"]),
+            "base_lr": float(sched["base_lr"]),
+            "min_lr": float(sched["min_lr"]),
+        }
+
+    def persist(path: Path) -> None:
+        save_checkpoint(
+            path,
+            model,
+            optimizer,
+            scaler,
+            progress,
+            cfg,
+            schedule=schedule_payload(),
+            git_commit_hash=provenance_commit,
+            seed=int(cfg["seed"]),
+        )
+        write_progress(progress_path, progress, cfg, provenance_commit)
+
+    if done_path.is_file() and not args.no_resume:
+        log.info("DONE exists at %s. Not training.", done_path)
+        return
+    if target_steps is not None and progress["step"] >= target_steps:
+        mark_done(done_path, progress)
+        log.info("checkpoint already at step %s of train.steps=%s", progress["step"], target_steps)
+        return
+
     run = maybe_wandb(cfg, args.dummy)
-    stop = {"flag": False}
+
+    stop = {"requested": False, "signum": None}
 
     def handle_signal(signum, _frame) -> None:
-        log.info("signal %s: saving %s", signum, last_path)
-        save_checkpoint(last_path, model, optimizer, scaler, progress, cfg)
-        stop["flag"] = True
-        raise SystemExit(0)
+        # Do not save or exit here. A signal can arrive between optimizer.step()
+        # and the progress counters, and a mid-iteration checkpoint would resume
+        # one step behind the weights. The training loop saves after the
+        # iteration finishes. A second signal means the caller wants out now.
+        if stop["requested"]:
+            log.warning("signal %s arrived while a stop was already pending; exiting 2", signum)
+            raise SystemExit(2)
+        stop["requested"] = True
+        stop["signum"] = signum
+        log.warning(
+            "signal %s: finishing the current iteration, then saving %s and exiting 2",
+            signum,
+            last_path,
+        )
+
+    def stop_if_requested() -> None:
+        if not stop["requested"]:
+            return
+        persist(last_path)
+        log.info(
+            "stopped on signal %s at step %s; saved %s",
+            stop["signum"],
+            progress["step"],
+            last_path,
+        )
+        raise SystemExit(2)
 
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
+    write_json(
+        ckpt_dir / "chunk.json",
+        {
+            "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+            "step": int(progress["step"]),
+            "started": now_iso(),
+        },
+    )
+    log.info(
+        "budget steps=%s epochs=%s batch=%s workers=%s",
+        target_steps,
+        cfg["train"]["epochs"],
+        cfg["train"]["batch_size"],
+        cfg["data"]["num_workers"],
+    )
 
     try:
         if args.dummy:
             if args.steps < 1:
                 raise ValueError("--steps must be positive")
+            if schedule_total["value"] is None:
+                schedule_total["value"] = int(args.steps)
             model.train()
+            ran = 0
             for _ in range(args.steps):
-                loss = run_step(
-                    model,
-                    optimizer,
-                    scaler,
-                    synthetic_batch(cfg, device),
-                    device,
-                    amp,
-                )
-                log.info("dummy step %d loss %.6f", progress["step"], float(loss))
+                stop_if_requested()
+                current_lr = base_lr
+                if front:
+                    current_lr = apply_schedule(
+                        optimizer,
+                        progress["step"],
+                        int(schedule_total["value"]),
+                        int(sched["warmup_steps"]),
+                        float(sched["base_lr"]),
+                        float(sched["min_lr"]),
+                    )
+                batch = synthetic_batch(cfg, device)
+                try:
+                    loss, logits = run_step(
+                        model,
+                        optimizer,
+                        scaler,
+                        batch,
+                        device,
+                        amp,
+                        criterion,
+                        grad_clip,
+                        amp_dtype,
+                    )
+                except RuntimeError as exc:
+                    if "non-finite" in str(exc):
+                        progress["loss"] = float("nan")
+                        write_progress(progress_path, progress, cfg, provenance_commit)
+                    raise
+                progress["loss"] = float(loss)
+                progress["lr"] = float(current_lr)
+                if front:
+                    log.info("dummy step %d loss %.6f lr %.6g", progress["step"], float(loss), current_lr)
+                else:
+                    log.info("dummy step %d loss %.6f", progress["step"], float(loss))
                 if run is not None:
-                    run.log({"loss": float(loss), "step": progress["step"]})
+                    payload = {"loss": float(loss), "step": progress["step"], "lr": current_lr}
+                    if front:
+                        scores = binary_counts(logits, batch[3].to(device))
+                        iou = iou_from_counts(*scores)
+                        payload["vehicle_iou"] = float(iou[0])
+                        payload["drivable_iou"] = float(iou[1])
+                        progress["vehicle_iou"] = float(iou[0])
+                        progress["drivable_iou"] = float(iou[1])
+                        log_prediction(run, progress["step"], log_images_every, batch[0], batch[3], logits)
+                    run.log(payload)
                 progress["step"] += 1
                 # Synthetic steps must not skip real batches on a later resume.
                 progress["batch_in_epoch"] = 0
-            save_checkpoint(last_path, model, optimizer, scaler, progress, cfg)
+                ran += 1
+                write_progress(progress_path, progress, cfg, provenance_commit)
+                stop_if_requested()
+                if args.max_steps is not None and ran >= args.max_steps:
+                    persist(last_path)
+                    log.info("stopping after %d step(s) this process", ran)
+                    return
+            persist(last_path)
+            stop_if_requested()
             return
 
         ran = 0
         save_every = max(1, int(cfg["train"]["save_every"]))
+        if schedule_total["value"] is None and target_steps:
+            schedule_total["value"] = int(target_steps)
         for epoch in range(progress["epoch"], int(cfg["train"]["epochs"])):
             generator = torch.Generator()
             generator.manual_seed(int(cfg["seed"]) + epoch)
             loader = build_dataloader(cfg, "train", shuffle=True, generator=generator)
             skip = progress["batch_in_epoch"] if epoch == progress["epoch"] else 0
+            if front and schedule_total["value"] is None:
+                schedule_total["value"] = max(1, int(cfg["train"]["epochs"]) * len(loader))
             model.train()
             for batch_idx, batch in enumerate(tqdm(loader, desc=f"epoch {epoch}")):
                 if batch_idx < skip:
+                    stop_if_requested()
                     continue
+                stop_if_requested()
+                current_lr = base_lr
+                if front:
+                    current_lr = apply_schedule(
+                        optimizer,
+                        progress["step"],
+                        int(schedule_total["value"]),
+                        int(sched["warmup_steps"]),
+                        float(sched["base_lr"]),
+                        float(sched["min_lr"]),
+                    )
                 batch_tensors = (
                     batch["images"],
                     batch["intrinsics"],
                     batch["extrinsics"],
                     batch["target"],
                 )
-                loss = run_step(model, optimizer, scaler, batch_tensors, device, amp)
-                log.info("epoch %d step %d loss %.6f", epoch, progress["step"], float(loss))
+                try:
+                    loss, logits = run_step(
+                        model, optimizer, scaler, batch_tensors, device, amp, criterion, grad_clip, amp_dtype
+                    )
+                except RuntimeError as exc:
+                    if "non-finite" in str(exc):
+                        progress["loss"] = float("nan")
+                        write_progress(progress_path, progress, cfg, provenance_commit)
+                    raise
+                message = "epoch %d step %d loss %.6f"
+                values = [epoch, progress["step"], float(loss)]
+                payload = {"loss": float(loss), "step": progress["step"], "epoch": epoch, "lr": current_lr}
+                progress["loss"] = float(loss)
+                progress["lr"] = float(current_lr)
+                if front:
+                    scores = iou_from_counts(*binary_counts(logits, batch_tensors[3].to(device)))
+                    payload["vehicle_iou"] = float(scores[0])
+                    payload["drivable_iou"] = float(scores[1])
+                    progress["vehicle_iou"] = float(scores[0])
+                    progress["drivable_iou"] = float(scores[1])
+                    visible = frustum_mask(
+                        batch_tensors[1][:, 0].to(device),
+                        batch_tensors[2][:, 0].to(device),
+                        (int(batch_tensors[0].shape[-2]), int(batch_tensors[0].shape[-1])),
+                        cfg["bev"]["x_bound"],
+                        cfg["bev"]["y_bound"],
+                    )
+                    visible_scores = iou_from_counts(
+                        *binary_counts(logits, batch_tensors[3].to(device), mask=visible)
+                    )
+                    payload["vehicle_iou_visible"] = float(visible_scores[0])
+                    payload["drivable_iou_visible"] = float(visible_scores[1])
+                    progress["vehicle_iou_visible"] = float(visible_scores[0])
+                    message += " vehicle_iou %.4f drivable_iou %.4f visible_v %.4f visible_d %.4f lr %.6g"
+                    values.extend(
+                        [
+                            float(scores[0]),
+                            float(scores[1]),
+                            float(visible_scores[0]),
+                            float(visible_scores[1]),
+                            current_lr,
+                        ]
+                    )
+                    log_prediction(run, progress["step"], log_images_every, batch_tensors[0], batch_tensors[3], logits)
+                log.info(message, *values)
                 if run is not None:
-                    run.log({"loss": float(loss), "step": progress["step"], "epoch": epoch})
+                    run.log(payload)
                 progress["step"] += 1
                 progress["batch_in_epoch"] = batch_idx + 1
                 progress["epoch"] = epoch
                 ran += 1
+                write_progress(progress_path, progress, cfg, provenance_commit)
                 if progress["step"] % save_every == 0:
-                    save_checkpoint(last_path, model, optimizer, scaler, progress, cfg)
-                if stop["flag"] or (args.max_steps is not None and ran >= args.max_steps):
-                    save_checkpoint(last_path, model, optimizer, scaler, progress, cfg)
+                    persist(last_path)
+                # Counters now match the optimizer update. A pending walltime
+                # save has to happen here, before DONE or another batch.
+                stop_if_requested()
+                if target_steps is not None and progress["step"] >= target_steps:
+                    persist(last_path)
+                    mark_done(done_path, progress)
+                    log.info("reached train.steps=%s", target_steps)
+                    return
+                if args.max_steps is not None and ran >= args.max_steps:
+                    persist(last_path)
                     log.info("stopping after %d step(s) this process", ran)
                     return
             progress["epoch"] = epoch + 1
             progress["batch_in_epoch"] = 0
-            save_checkpoint(last_path, model, optimizer, scaler, progress, cfg)
-            epoch_path = ckpt_dir / f"epoch_{epoch:03d}.pt"
-            save_checkpoint(epoch_path, model, optimizer, scaler, progress, cfg)
+            persist(last_path)
+            # A 1000-epoch overfit writes one file per epoch. Full runs keep them;
+            # overfit configs set save_epochs: false and rely on last.pt.
+            if bool(cfg["train"].get("save_epochs", True)):
+                epoch_path = ckpt_dir / f"epoch_{epoch:03d}.pt"
+                persist(epoch_path)
+            stop_if_requested()
+        persist(last_path)
+        mark_done(done_path, progress)
+        log.info("finished the epoch budget at step %s", progress["step"])
     finally:
         if run is not None:
             run.finish()

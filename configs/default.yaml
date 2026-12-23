@@ -18,6 +18,17 @@ data:
 classes:
   - vehicle
   - drivable
+labels:
+  # Shared with Phase 2. Visibility 2 drops boxes that are under 40% visible.
+  # Categories are car, truck, bus, trailer, and construction (not bikes).
+  cache_dir: /scratch/${USER}/lss-bev-cache
+  min_visibility: 2
+  categories:
+    - vehicle.car
+    - vehicle.truck
+    - vehicle.bus
+    - vehicle.trailer
+    - vehicle.construction
 bev:
   # 0.5 m cells over [-50, 50] is 200 by 200. Row grows with ego +x, col with ego +y.
   x_bound: [-50.0, 50.0, 0.5]

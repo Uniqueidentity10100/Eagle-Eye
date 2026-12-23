@@ -129,7 +129,14 @@ class LiftSplatShoot(nn.Module):
         return self.head(bev)
 
 
-def build_model(cfg: dict) -> LiftSplatShoot:
+def build_model(cfg: dict):
+    kind = str(cfg.get("model", {}).get("kind", "lss"))
+    if kind in ("ipm", "view_transform"):
+        from models.front import build_front
+
+        return build_front(cfg)
+    if kind != "lss":
+        raise ValueError(f"model.kind must be lss, ipm, or view_transform, got {kind}")
     return LiftSplatShoot(
         x_bound=tuple(cfg["bev"]["x_bound"]),
         y_bound=tuple(cfg["bev"]["y_bound"]),

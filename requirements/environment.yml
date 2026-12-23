@@ -1,3 +1,5 @@
+# Explorer currently builds the env with pip, not this file. The pytorch and
+# nvidia conda channels stopped publishing after torch 2.5. See requirements/README.md.
 # Match pytorch-cuda to the Explorer CUDA module before you create this env.
 # Documented modules (`module avail cuda`): cuda/12.1.1, cuda/12.3.0, cuda/12.8.0.
 # pytorch-cuda=12.1 pairs with `module load cuda/12.1.1`, which is the toolkit
@@ -15,6 +17,7 @@ channels:
 dependencies:
   - python=3.11
   - pytorch=2.5.1
+  - torchvision=0.20.1
   - pytorch-cuda=12.1
   - numpy
   - matplotlib

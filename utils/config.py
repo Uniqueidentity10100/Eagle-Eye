@@ -50,9 +50,23 @@ def load_config(path: str | Path) -> dict:
 def _validate(cfg: dict) -> None:
     if cfg.get("classes") != ["vehicle", "drivable"]:
         raise ValueError("classes must be [vehicle, drivable] so channel 0 is vehicle and channel 1 is drivable")
-    cameras = cfg["data"]["cameras"]
-    if list(cameras) != list(CAMERAS):
-        raise ValueError(f"data.cameras must be {list(CAMERAS)}")
+    kind = str(cfg.get("model", {}).get("kind", "lss"))
+    cameras = list(cfg["data"]["cameras"])
+    if kind == "lss":
+        if cameras != list(CAMERAS):
+            raise ValueError(f"data.cameras must be {list(CAMERAS)}")
+    elif kind in ("ipm", "view_transform"):
+        if cameras != ["CAM_FRONT"]:
+            raise ValueError("ipm and view_transform use only CAM_FRONT, in that order")
+        backbone = str(cfg["model"].get("backbone", "resnet18"))
+        if backbone not in ("tiny", "resnet18", "efficientnet_b0"):
+            raise ValueError(f"model.backbone must be tiny, resnet18, or efficientnet_b0, got {backbone}")
+        if kind == "ipm":
+            ipm_mode = str(cfg["model"].get("ipm", "backward"))
+            if ipm_mode not in ("backward", "forward"):
+                raise ValueError(f"model.ipm must be backward or forward, got {ipm_mode}")
+    else:
+        raise ValueError(f"model.kind must be lss, ipm, or view_transform, got {kind}")
     image_size = cfg["data"]["image_size"]
     if len(image_size) != 2 or int(image_size[0]) < 8 or int(image_size[1]) < 8:
         raise ValueError(f"data.image_size must be [height, width] of at least 8, got {image_size}")
@@ -66,3 +80,5 @@ def _validate(cfg: dict) -> None:
         raise ValueError("train.lr must be positive")
     if int(cfg["train"]["epochs"]) < 1:
         raise ValueError("train.epochs must be positive")
+    if cfg["train"].get("steps") is not None and int(cfg["train"]["steps"]) < 1:
+        raise ValueError("train.steps must be positive")

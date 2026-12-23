@@ -1,0 +1,73 @@
+# Phase 2 front-camera IPM baseline on full trainval.
+# Same 200x200 grid and the same vehicle/drivable labels as every later phase.
+# Switch model.kind to view_transform, or use configs/phase2_view.yaml.
+# data.root expands ${USER}. Override with NUSCENES_ROOT and CHECKPOINT_DIR.
+seed: 42
+run:
+  name: phase2-ipm-resnet18
+data:
+  root: /scratch/${USER}/nuscenes
+  version: v1.0-trainval
+  cameras:
+    - CAM_FRONT
+  image_size: [224, 480]  # height, width; divisible by the stride-8 encoder
+  # Six workers on the 8 CPUs of the training job. The main process keeps two.
+  num_workers: 6
+classes:
+  - vehicle
+  - drivable
+labels:
+  # Precompute with tools/precompute_labels.py. Training reads the npz files.
+  cache_dir: /scratch/${USER}/lss-bev-cache
+  # Visibility levels are 1..4. 2 keeps boxes that are at least 40% visible.
+  min_visibility: 2
+  categories:
+    - vehicle.car
+    - vehicle.truck
+    - vehicle.bus
+    - vehicle.trailer
+    - vehicle.construction
+bev:
+  x_bound: [-50.0, 50.0, 0.5]
+  y_bound: [-50.0, 50.0, 0.5]
+  d_bound: [1.0, 45.0, 1.0]
+model:
+  kind: ipm
+  # backward: each BEV cell samples the image. forward: the ray splat.
+  ipm: backward
+  backbone: resnet18
+  pretrained: true
+  channels: 64
+augment:
+  enabled: true
+  brightness: 0.2
+  contrast: 0.2
+  saturation: 0.2
+  crop_scale: [0.85, 1.0]
+train:
+  # One H200. Batch 16 fills the GPU without crowding the 64G host allocation.
+  # Base rate 2e-4 is not scaled with the batch: backbone batch-norm is frozen.
+  # 500 warmup steps, then cosine decay to min_lr over train.steps.
+  batch_size: 16
+  lr: 0.0002
+  min_lr: 0.000001
+  weight_decay: 0.01
+  # 28130 train keyframes / 16 = 1759 steps per epoch. 20 epochs = 35180 steps.
+  # The chain stops at `steps`, or when the epoch loop ends if the split is shorter.
+  steps: 35180
+  epochs: 20
+  warmup_steps: 500
+  amp: true
+  amp_dtype: bf16
+  grad_clip: 1.0
+  pos_weight_vehicle: 5.0
+  vehicle_loss_weight: 1.0
+  drivable_loss_weight: 1.0
+  focal: false
+  focal_gamma: 2.0
+  save_every: 1000
+  log_images_every: 200
+  checkpoint_dir: /scratch/${USER}/lss-phase2-ipm
+wandb:
+  enabled: true
+  project: lss-nuscenes

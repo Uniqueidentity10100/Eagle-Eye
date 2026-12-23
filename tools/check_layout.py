@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from data.layout import layout_rows, missing_metadata
+from data.layout import OPTIONAL_CAMERA_ONLY, layout_rows, missing_metadata
 
 
 def default_root() -> str:
@@ -31,7 +31,12 @@ def main() -> int:
     print(f"root: {root}")
     print(f"version: {args.version}")
     for label, path, present in layout_rows(root, args.version):
-        state = "PRESENT" if present else "MISSING"
+        if present:
+            state = "PRESENT"
+        elif label in OPTIONAL_CAMERA_ONLY:
+            state = "optional (camera-only)"
+        else:
+            state = "MISSING"
         print(f"{state}\t{label}\t{path}")
     missing = missing_metadata(root, args.version)
     if missing:

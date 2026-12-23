@@ -11,19 +11,27 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import logging
+
 import cv2
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
+from data.augment import augment_camera
 from data.bev import rasterize_bev
+from data.cache import assert_meta, belongs_to_shard, label_spec, load_target, save_target, write_meta
 from data.geometry import (
+    grid_size,
     pose_to_matrix,
     reference_ego_from_sensor,
     scale_intrinsic,
     transform_points,
 )
 from data.layout import CAMERAS, MAP_LOCATIONS, require_metadata
+from data.targets import VEHICLE_CATEGORIES, annotation_kept
+
+log = logging.getLogger(__name__)
 
 
 def _polygon_parts(polygon) -> list:
@@ -46,9 +54,17 @@ class NuScenesBEVDataset(Dataset):
         image_size: tuple[int, int] = (128, 352),
         x_bound: tuple[float, float, float] = (-50.0, 50.0, 0.5),
         y_bound: tuple[float, float, float] = (-50.0, 50.0, 0.5),
+        vehicle_categories: tuple[str, ...] | None = None,
+        min_visibility: int | None = None,
+        cache_dir: str | None = None,
+        max_samples: int | None = None,
+        augment: dict | None = None,
     ) -> None:
-        if tuple(cameras) != CAMERAS:
-            raise ValueError(f"cameras must be {list(CAMERAS)} in that order, got {list(cameras)}")
+        allowed = (CAMERAS, ("CAM_FRONT",))
+        if tuple(cameras) not in allowed:
+            raise ValueError(
+                f"cameras must be {list(CAMERAS)} or ['CAM_FRONT'], got {list(cameras)}"
+            )
         if version not in ("v1.0-mini", "v1.0-trainval"):
             raise ValueError(f"unsupported nuScenes version {version}")
         if split not in ("train", "val"):
@@ -56,10 +72,15 @@ class NuScenesBEVDataset(Dataset):
         self.root = str(root)
         self.version = version
         self.split = split
-        self.cameras = CAMERAS
+        self.cameras = tuple(cameras)
         self.image_size = (int(image_size[0]), int(image_size[1]))
         self.x_bound = tuple(float(value) for value in x_bound)
         self.y_bound = tuple(float(value) for value in y_bound)
+        self.vehicle_categories = None if vehicle_categories is None else tuple(vehicle_categories)
+        self.min_visibility = None if min_visibility is None else int(min_visibility)
+        self.cache_dir = cache_dir or None
+        self.augment = augment
+        self._cache_miss_warned = False
         require_metadata(self.root, version)
         try:
             from nuscenes.nuscenes import NuScenes
@@ -79,8 +100,12 @@ class NuScenesBEVDataset(Dataset):
             if scene["name"] not in scenes:
                 continue
             self.tokens.append(sample["token"])
-            log = self.nusc.get("log", scene["log_token"])
-            locations.add(log["location"])
+            log_record = self.nusc.get("log", scene["log_token"])
+            locations.add(log_record["location"])
+        if max_samples is not None:
+            if int(max_samples) < 1:
+                raise ValueError("max_samples must be positive")
+            self.tokens = self.tokens[: int(max_samples)]
         if not self.tokens:
             raise RuntimeError(f"no {version} samples in split {split_name} under {self.root}")
         unknown = sorted(locations - set(MAP_LOCATIONS))
@@ -88,6 +113,8 @@ class NuScenesBEVDataset(Dataset):
             raise RuntimeError(f"nuScenes log locations are not in the map expansion: {unknown}")
         self._require_maps(locations)
         self._maps: dict = {}
+        if self.cache_dir and self.vehicle_categories is not None and self.min_visibility is not None:
+            assert_meta(self.cache_dir, self._spec())
 
     def _require_maps(self, locations: set[str]) -> None:
         missing = []
@@ -125,11 +152,16 @@ class NuScenesBEVDataset(Dataset):
         scaled = scale_intrinsic(intrinsic, (src_h, src_w), (dst_h, dst_w))
         return image, scaled
 
+    def _spec(self) -> dict:
+        categories = self.vehicle_categories if self.vehicle_categories is not None else VEHICLE_CATEGORIES
+        visibility = 1 if self.min_visibility is None else self.min_visibility
+        return label_spec(self.version, self.split, self.x_bound, self.y_bound, categories, visibility)
+
     def _vehicle_polygons(self, sample, ego_from_global: np.ndarray) -> list[np.ndarray]:
         polygons = []
         for ann_token in sample["anns"]:
             ann = self.nusc.get("sample_annotation", ann_token)
-            if not ann["category_name"].startswith("vehicle."):
+            if not annotation_kept(ann, self.vehicle_categories, self.min_visibility, self.nusc):
                 continue
             box = self.nusc.get_box(ann_token)
             if hasattr(box, "bottom_corners"):
@@ -175,6 +207,89 @@ class NuScenesBEVDataset(Dataset):
                     holes.append(hole_xy)
         return exteriors, holes
 
+    def compute_target(self, index: int) -> tuple[np.ndarray, str]:
+        """Rasterize one sample. Returns the (2, H, W) target and the scene description."""
+        sample = self.nusc.get("sample", self.tokens[index])
+        if "LIDAR_TOP" not in sample["data"]:
+            raise KeyError(f"sample {sample['token']} has no LIDAR_TOP keyframe")
+        lidar_sd = self.nusc.get("sample_data", sample["data"]["LIDAR_TOP"])
+        lidar_pose = self.nusc.get("ego_pose", lidar_sd["ego_pose_token"])
+        global_from_ego = pose_to_matrix(lidar_pose["translation"], lidar_pose["rotation"])
+        ego_from_global = np.linalg.inv(global_from_ego)
+        scene = self.nusc.get("scene", sample["scene_token"])
+        location = self.nusc.get("log", scene["log_token"])["location"]
+        vehicles = self._vehicle_polygons(sample, ego_from_global)
+        exteriors, holes = self._drivable_polygons(location, global_from_ego[:3, 3], ego_from_global)
+        target = rasterize_bev(vehicles, exteriors, holes, self.x_bound, self.y_bound)
+        return target, scene["description"]
+
+    def write_cache(self, shard_index: int = 0, num_shards: int = 1) -> int:
+        """Write this shard's targets. Returns the number of new files.
+
+        A sample index belongs to ``shard_index`` when ``index % num_shards``
+        matches. An npz that is already present with the right shape is left
+        in place, so a timed-out array can be submitted again.
+        """
+        if not self.cache_dir:
+            raise ValueError("cache_dir is not set")
+        if self.vehicle_categories is None or self.min_visibility is None:
+            raise ValueError("refusing to cache labels without an explicit category list and visibility floor")
+        spec = self._spec()
+        write_meta(self.cache_dir, spec)
+        from tqdm import tqdm
+
+        chosen = [
+            (index, token)
+            for index, token in enumerate(self.tokens)
+            if belongs_to_shard(index, shard_index, num_shards)
+        ]
+        expected = (2, *grid_size(self.x_bound, self.y_bound))
+        written = 0
+        skipped = 0
+        for index, token in tqdm(chosen, desc=f"bev {self.split} shard {shard_index}/{num_shards}"):
+            current = load_target(self.cache_dir, self.version, self.split, token)
+            if current is not None:
+                if tuple(current.shape) != expected:
+                    raise RuntimeError(
+                        f"cached target for {token} has shape {tuple(current.shape)}, expected {expected}. "
+                        "The cache was built for a different grid. Delete it and rerun precompute."
+                    )
+                skipped += 1
+                continue
+            target, _description = self.compute_target(index)
+            save_target(self.cache_dir, self.version, self.split, token, target)
+            written += 1
+        log.info(
+            "wrote %d BEV targets under %s (%d already cached, shard %d/%d)",
+            written,
+            self.cache_dir,
+            skipped,
+            shard_index,
+            num_shards,
+        )
+        return written
+
+    def _cached_target(self, token: str) -> np.ndarray | None:
+        if not self.cache_dir:
+            return None
+        target = load_target(self.cache_dir, self.version, self.split, token)
+        if target is not None:
+            expected = (2, *grid_size(self.x_bound, self.y_bound))
+            if tuple(target.shape) != expected:
+                raise RuntimeError(
+                    f"cached target for {token} has shape {tuple(target.shape)}, expected {expected}. "
+                    "The cache was built for a different grid. Rerun tools/precompute_labels.py."
+                )
+        if target is None and not self._cache_miss_warned:
+            log.warning(
+                "BEV cache miss for %s under %s. Rasterizing on the fly. "
+                "Run tools/precompute_labels.py so training is not map-bound.",
+                token,
+                self.cache_dir,
+            )
+            self._cache_miss_warned = True
+        return target
+
     def __getitem__(self, index: int) -> dict:
         if index < 0 or index >= len(self.tokens):
             raise IndexError(f"sample index {index} outside 0..{len(self.tokens) - 1}")
@@ -204,27 +319,37 @@ class NuScenesBEVDataset(Dataset):
             ego_from_sensor = pose_to_matrix(calibrated["translation"], calibrated["rotation"])
             global_from_ego_cam = pose_to_matrix(ego_pose["translation"], ego_pose["rotation"])
             extrinsic = reference_ego_from_sensor(ego_from_sensor, global_from_ego_cam, global_from_ego)
-            images.append(image)
-            intrinsics.append(intrinsic.astype(np.float32))
+            image_t = torch.from_numpy(image)
+            if self.split == "train":
+                image_t, intrinsic = augment_camera(image_t, intrinsic, self.augment)
+            images.append(image_t.numpy())
+            intrinsics.append(np.asarray(intrinsic, dtype=np.float32))
             extrinsics.append(extrinsic.astype(np.float32))
 
         scene = self.nusc.get("scene", sample["scene_token"])
-        location = self.nusc.get("log", scene["log_token"])["location"]
-        vehicles = self._vehicle_polygons(sample, ego_from_global)
-        exteriors, holes = self._drivable_polygons(location, global_from_ego[:3, 3], ego_from_global)
-        target = rasterize_bev(vehicles, exteriors, holes, self.x_bound, self.y_bound)
+        cached = self._cached_target(sample["token"])
+        if cached is None:
+            location = self.nusc.get("log", scene["log_token"])["location"]
+            vehicles = self._vehicle_polygons(sample, ego_from_global)
+            exteriors, holes = self._drivable_polygons(location, global_from_ego[:3, 3], ego_from_global)
+            target = rasterize_bev(vehicles, exteriors, holes, self.x_bound, self.y_bound)
+        else:
+            target = cached
         return {
             "images": torch.from_numpy(np.stack(images, axis=0)),
             "intrinsics": torch.from_numpy(np.stack(intrinsics, axis=0)),
             "extrinsics": torch.from_numpy(np.stack(extrinsics, axis=0)),
-            "target": torch.from_numpy(target),
+            "target": torch.from_numpy(np.asarray(target, dtype=np.float32)),
             "sample_token": sample["token"],
+            "scene_description": scene["description"],
         }
 
 
 def build_dataloader(cfg: dict, split: str, shuffle: bool, generator: torch.Generator | None = None) -> DataLoader:
     """DataLoader for one split. pin_memory is on only when CUDA is available."""
     data_cfg = cfg["data"]
+    labels = cfg.get("labels") or {}
+    categories = labels.get("categories")
     dataset = NuScenesBEVDataset(
         root=data_cfg["root"],
         version=data_cfg["version"],
@@ -233,12 +358,23 @@ def build_dataloader(cfg: dict, split: str, shuffle: bool, generator: torch.Gene
         image_size=tuple(data_cfg["image_size"]),
         x_bound=tuple(cfg["bev"]["x_bound"]),
         y_bound=tuple(cfg["bev"]["y_bound"]),
+        vehicle_categories=tuple(categories) if categories else None,
+        min_visibility=labels.get("min_visibility"),
+        cache_dir=labels.get("cache_dir"),
+        max_samples=data_cfg.get("max_samples"),
+        augment=cfg.get("augment") if split == "train" else None,
     )
-    return DataLoader(
-        dataset,
-        batch_size=int(cfg["train"]["batch_size"]),
-        shuffle=shuffle,
-        num_workers=int(data_cfg["num_workers"]),
-        pin_memory=torch.cuda.is_available(),
-        generator=generator,
-    )
+    workers = int(data_cfg["num_workers"])
+    loader_kwargs = {
+        "batch_size": int(cfg["train"]["batch_size"]),
+        "shuffle": shuffle,
+        "num_workers": workers,
+        "pin_memory": torch.cuda.is_available(),
+        "generator": generator,
+    }
+    # Persistent workers and a small prefetch keep the GPU fed after the
+    # first batches. Both arguments are invalid when the loader is in-process.
+    if workers > 0:
+        loader_kwargs["persistent_workers"] = True
+        loader_kwargs["prefetch_factor"] = 2
+    return DataLoader(dataset, **loader_kwargs)

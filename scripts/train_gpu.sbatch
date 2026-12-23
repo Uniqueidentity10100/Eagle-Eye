@@ -8,14 +8,14 @@
 #SBATCH --time=08:00:00
 #SBATCH --job-name=lss-train
 #SBATCH --mail-type=FAIL,END
-#SBATCH --mail-user=YOUR_EMAIL@northeastern.edu
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
 
 # gpu partition: 1 GPU, 8 hour maximum (Explorer default walltime is 4 hours).
-# One H200. Replace the mail-user. From the repo root:
+# One H200. Mail goes to LSS_MAIL_USER, or ${USER}@northeastern.edu, passed
+# as --mail-user at submit time. From the repo root:
 #   mkdir -p outputs/slurm
-#   sbatch scripts/train_gpu.sbatch
+#   sbatch --mail-user="${LSS_MAIL_USER:-${USER}@northeastern.edu}" scripts/train_gpu.sbatch
 # Do not run training on a login node.
 #
 # The 8 hour limit does not end the run. At start, unless STOP exists, this
@@ -43,10 +43,11 @@ module purge
 module load anaconda3/2024.06
 module load cuda/12.1.1
 # shellcheck disable=SC1091
-source activate "${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
+source scripts/use_lss_python.sh
 
 export NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 export CHECKPOINT_DIR="${CHECKPOINT_DIR:-/scratch/${USER}/lss-checkpoints}"
+MAIL_USER="${LSS_MAIL_USER:-${USER}@northeastern.edu}"
 mkdir -p "${CHECKPOINT_DIR}" outputs/slurm
 
 if [[ -f "${CHECKPOINT_DIR}/STOP" ]]; then
@@ -54,7 +55,7 @@ if [[ -f "${CHECKPOINT_DIR}/STOP" ]]; then
   exit 0
 fi
 
-if NEXT=$(sbatch --dependency=afterany:"${SLURM_JOB_ID}" --parsable "$0"); then
+if NEXT=$(sbatch --dependency=afterany:"${SLURM_JOB_ID}" --mail-user="${MAIL_USER}" --parsable "$0"); then
   echo "CHAIN_JOB=${NEXT}"
   echo "Stop the chain with: scancel ${NEXT}"
   echo "Or: touch ${CHECKPOINT_DIR}/STOP"
@@ -62,4 +63,4 @@ else
   echo "Could not submit the successor. This chunk will still train. Resubmit scripts/train_gpu.sbatch after it exits." >&2
 fi
 
-python train.py --config configs/default.yaml
+"${LSS_PYTHON}" train.py --config "${LSS_CONFIG:-configs/default.yaml}"
