@@ -1,0 +1,71 @@
+# Phase 3 six-camera Lift-Splat-Shoot on full trainval.
+# Same 200x200 grid, labels, and 20-epoch budget as the Phase 2 front baselines.
+# data.root expands ${USER}. Override with NUSCENES_ROOT and CHECKPOINT_DIR.
+seed: 42
+run:
+  name: phase3-lss-resnet18
+data:
+  root: /scratch/${USER}/nuscenes
+  version: v1.0-trainval
+  cameras:
+    - CAM_FRONT
+    - CAM_FRONT_RIGHT
+    - CAM_FRONT_LEFT
+    - CAM_BACK
+    - CAM_BACK_LEFT
+    - CAM_BACK_RIGHT
+  image_size: [224, 480]  # height, width; divisible by the stride-8 encoder
+  num_workers: 6
+classes:
+  - vehicle
+  - drivable
+labels:
+  cache_dir: /scratch/${USER}/lss-bev-cache
+  min_visibility: 2
+  categories:
+    - vehicle.car
+    - vehicle.truck
+    - vehicle.bus
+    - vehicle.trailer
+    - vehicle.construction
+bev:
+  x_bound: [-50.0, 50.0, 0.5]
+  y_bound: [-50.0, 50.0, 0.5]
+  d_bound: [1.0, 45.0, 1.0]
+model:
+  kind: lss
+  backbone: resnet18
+  pretrained: true
+  channels: 64
+  context_channels: 64
+augment:
+  enabled: true
+  brightness: 0.2
+  contrast: 0.2
+  saturation: 0.2
+  crop_scale: [0.85, 1.0]
+train:
+  # Same keyframe budget as Phase 2: batch 16, 20 epochs, 35180 steps.
+  # Each step now encodes six cameras instead of one.
+  batch_size: 16
+  lr: 0.0002
+  min_lr: 0.000001
+  weight_decay: 0.01
+  # 28130 train keyframes / 16 = 1759 steps per epoch. 20 epochs = 35180 steps.
+  steps: 35180
+  epochs: 20
+  warmup_steps: 500
+  amp: true
+  amp_dtype: bf16
+  grad_clip: 1.0
+  pos_weight_vehicle: 5.0
+  vehicle_loss_weight: 1.0
+  drivable_loss_weight: 1.0
+  focal: false
+  focal_gamma: 2.0
+  save_every: 1000
+  log_images_every: 200
+  checkpoint_dir: /scratch/${USER}/lss-phase3
+wandb:
+  enabled: true
+  project: lss-nuscenes

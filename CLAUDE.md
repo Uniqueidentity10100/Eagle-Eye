@@ -14,7 +14,7 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 ### Phases
 1. Setup + data sanity check: DONE
 2. Front-camera baselines (backward IPM, MLP view transformer): DONE. Full trainval on Explorer, commit `45c959ab1e7a`, seed 42, eval on `v1.0-trainval/val` (6019 samples).
-3. Full 6-camera LSS model
+3. Full 6-camera LSS model: code ready to launch. Debug the eval-release path on Explorer before the full trainval run.
 4. Ablations (cameras, backbone, resolution)
 5. Temporal fusion (warp past BEV features with ego-motion)
 6. Failure mining (night/rain/crowded, distance bands)
@@ -24,7 +24,7 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 ## Repo
 - GitHub: https://github.com/Uniqueidentity10100/Eagle-Eye
 - Object format: SHA-1 (40-char hashes). On Explorer, `git rev-parse --show-object-format` prints `sha1`.
-- Working branch: `cursor/phase2-front-baseline-7f4a` (PR #1 into main). Merge only after a visual check of the full-run results.
+- Working branch: `phase3-lss` (from main after PR #1).
 - Every result row must record git commit, config, and seed.
 
 ## Conventions (do not break)
@@ -77,10 +77,13 @@ Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM)
 - `bash scripts/status_phase2.sh`: job states, steps, latest IoU, flags NaN or stalled runs.
 - `scripts/eval_phase2.sbatch`: val eval on gpu-short.
 - `bash scripts/check_pretrained_weights.sh`: Phase 2 and later launchers call this before sbatch.
+- `bash scripts/run_phase3_debug.sh`: short 3-chunk chain that checks eval-release on real SLURM.
+- `bash scripts/report_phase3_release.sh`: prints sacct for the spare chunks and the eval start time.
+- `bash scripts/run_phase3_full.sh`: six-camera trainval chain. Calls the weight preflight before any submit.
 
 ## Next steps (where we are now)
-1. Phase 2 is done. Review the val table and the visual check, then merge PR #1.
-2. Phase 3 next: full 6-camera Lift-Splat-Shoot on the same grid, labels, and budget. The Phase 3 launcher must call `scripts/check_pretrained_weights.sh` before submit, and jobs must use the same absolute interpreter path.
+1. On Explorer, check out `phase3-lss` and run `bash scripts/run_phase3_debug.sh`. Then `bash scripts/report_phase3_release.sh` and confirm spare chunks are CANCELLED and eval Start follows the DONE chunk.
+2. If that check passes, launch `bash scripts/run_phase3_full.sh`.
 
 ## Interview log (bugs worth explaining)
 - BN with batch size 2 broke eval (0.277 -> 0.002 IoU). Fix: frozen backbone BN + GroupNorm decoder.

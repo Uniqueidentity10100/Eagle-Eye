@@ -1,8 +1,10 @@
 #!/bin/bash
-# When a Phase 2 run writes DONE, point that run's eval at this chunk and
-# cancel the spare chunks. Eval must not start after STOP.
+# When a Phase 2 or Phase 3 run writes DONE, point that run's eval at this
+# chunk and cancel the spare chunks. Eval must not start after STOP.
 #
 #   bash scripts/phase2_release_eval.sh JOBS_FILE CHECKPOINT_DIR JOB_ID
+#
+# Phase 2 jobs files name IPM_DIR / VIEW_DIR. Phase 3 names LSS_DIR.
 #
 # The launcher writes JOBS_FILE before training can finish. scontrol and
 # scancel are taken from PATH so a test can stub them.
@@ -42,6 +44,7 @@ field() {
 
 ipm_dir="$(field IPM_DIR)"
 view_dir="$(field VIEW_DIR)"
+lss_dir="$(field LSS_DIR)"
 run=""
 if [[ -n "${ipm_dir}" && "${ckpt}" == "${ipm_dir}" ]]; then
   run="ipm"
@@ -51,8 +54,12 @@ elif [[ -n "${view_dir}" && "${ckpt}" == "${view_dir}" ]]; then
   run="view"
   chunk_ids="$(field VIEW_JOBS)"
   eval_id="$(field EVAL_VIEW_JOB)"
+elif [[ -n "${lss_dir}" && "${ckpt}" == "${lss_dir}" ]]; then
+  run="lss"
+  chunk_ids="$(field LSS_JOBS)"
+  eval_id="$(field EVAL_LSS_JOB)"
 else
-  echo "Checkpoint dir ${ckpt} is not the IPM or view run in ${jobs_file}." >&2
+  echo "Checkpoint dir ${ckpt} is not a run named in ${jobs_file}." >&2
   exit 0
 fi
 

@@ -42,7 +42,7 @@ from utils.metrics import binary_counts, iou_from_counts
 from utils.schedule import cosine_warmup_lr
 from utils.seed import set_seed
 from utils.synthetic import synthetic_batch
-from utils.visibility import frustum_mask
+from utils.visibility import frustum_mask, surround_mask
 
 log = logging.getLogger("train")
 
@@ -225,19 +225,24 @@ def main() -> None:
 
     model = build_model(cfg).to(device)
     kind = str(cfg.get("model", {}).get("kind", "lss"))
-    front = kind in ("ipm", "view_transform")
+    # Phase 2 baselines and the Phase 3 six-camera run share the weighted loss,
+    # bf16, warmup, and IoU logging. Phase 1 configs omit pos_weight_vehicle
+    # and keep the original plain BCE loop.
+    tracked = kind in ("ipm", "view_transform") or (
+        kind == "lss" and "pos_weight_vehicle" in cfg["train"]
+    )
     weight_decay = float(cfg["train"].get("weight_decay", 0.01))
     optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg["train"]["lr"]), weight_decay=weight_decay)
     amp_dtype = None
     criterion = None
     grad_clip = None
-    if front and str(cfg["train"].get("amp_dtype", "bf16")) == "bf16":
+    if tracked and str(cfg["train"].get("amp_dtype", "bf16")) == "bf16":
         amp_dtype = torch.bfloat16
         # bf16 does not need loss scaling. A fp16 GradScaler would underflow it.
         scaler = make_scaler(False)
     else:
         scaler = make_scaler(amp)
-    if front:
+    if tracked:
         criterion = BEVLoss(
             pos_weight_vehicle=float(cfg["train"].get("pos_weight_vehicle", 5.0)),
             vehicle_weight=float(cfg["train"].get("vehicle_loss_weight", 1.0)),
@@ -248,7 +253,7 @@ def main() -> None:
         grad_clip = float(cfg["train"].get("grad_clip", 1.0))
     base_lr = float(cfg["train"]["lr"])
     min_lr = float(cfg["train"].get("min_lr", base_lr * 0.01))
-    warmup_steps = int(cfg["train"].get("warmup_steps", 0 if not front else 500))
+    warmup_steps = int(cfg["train"].get("warmup_steps", 0 if not tracked else 500))
     log_images_every = int(cfg["train"].get("log_images_every", 0))
     target_steps = cfg["train"].get("steps")
     target_steps = int(target_steps) if target_steps else None
@@ -373,7 +378,7 @@ def main() -> None:
             for _ in range(args.steps):
                 stop_if_requested()
                 current_lr = base_lr
-                if front:
+                if tracked:
                     current_lr = apply_schedule(
                         optimizer,
                         progress["step"],
@@ -402,13 +407,13 @@ def main() -> None:
                     raise
                 progress["loss"] = float(loss)
                 progress["lr"] = float(current_lr)
-                if front:
+                if tracked:
                     log.info("dummy step %d loss %.6f lr %.6g", progress["step"], float(loss), current_lr)
                 else:
                     log.info("dummy step %d loss %.6f", progress["step"], float(loss))
                 if run is not None:
                     payload = {"loss": float(loss), "step": progress["step"], "lr": current_lr}
-                    if front:
+                    if tracked:
                         scores = binary_counts(logits, batch[3].to(device))
                         iou = iou_from_counts(*scores)
                         payload["vehicle_iou"] = float(iou[0])
@@ -440,7 +445,7 @@ def main() -> None:
             generator.manual_seed(int(cfg["seed"]) + epoch)
             loader = build_dataloader(cfg, "train", shuffle=True, generator=generator)
             skip = progress["batch_in_epoch"] if epoch == progress["epoch"] else 0
-            if front and schedule_total["value"] is None:
+            if tracked and schedule_total["value"] is None:
                 schedule_total["value"] = max(1, int(cfg["train"]["epochs"]) * len(loader))
             model.train()
             for batch_idx, batch in enumerate(tqdm(loader, desc=f"epoch {epoch}")):
@@ -449,7 +454,7 @@ def main() -> None:
                     continue
                 stop_if_requested()
                 current_lr = base_lr
-                if front:
+                if tracked:
                     current_lr = apply_schedule(
                         optimizer,
                         progress["step"],
@@ -478,19 +483,29 @@ def main() -> None:
                 payload = {"loss": float(loss), "step": progress["step"], "epoch": epoch, "lr": current_lr}
                 progress["loss"] = float(loss)
                 progress["lr"] = float(current_lr)
-                if front:
+                if tracked:
                     scores = iou_from_counts(*binary_counts(logits, batch_tensors[3].to(device)))
                     payload["vehicle_iou"] = float(scores[0])
                     payload["drivable_iou"] = float(scores[1])
                     progress["vehicle_iou"] = float(scores[0])
                     progress["drivable_iou"] = float(scores[1])
-                    visible = frustum_mask(
-                        batch_tensors[1][:, 0].to(device),
-                        batch_tensors[2][:, 0].to(device),
-                        (int(batch_tensors[0].shape[-2]), int(batch_tensors[0].shape[-1])),
-                        cfg["bev"]["x_bound"],
-                        cfg["bev"]["y_bound"],
-                    )
+                    image_hw = (int(batch_tensors[0].shape[-2]), int(batch_tensors[0].shape[-1]))
+                    if batch_tensors[0].shape[1] == 1:
+                        visible = frustum_mask(
+                            batch_tensors[1][:, 0].to(device),
+                            batch_tensors[2][:, 0].to(device),
+                            image_hw,
+                            cfg["bev"]["x_bound"],
+                            cfg["bev"]["y_bound"],
+                        )
+                    else:
+                        visible = surround_mask(
+                            batch_tensors[1].to(device),
+                            batch_tensors[2].to(device),
+                            image_hw,
+                            cfg["bev"]["x_bound"],
+                            cfg["bev"]["y_bound"],
+                        )
                     visible_scores = iou_from_counts(
                         *binary_counts(logits, batch_tensors[3].to(device), mask=visible)
                     )
