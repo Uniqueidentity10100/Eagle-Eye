@@ -9,15 +9,16 @@
 #
 # Budget, per run: batch 16, 35180 steps, lr 2e-4, 6 workers.
 # 28130 train keyframes / 16 = 1759 steps/epoch, times 20 epochs = 35180.
-# Estimate: 2.5–5 hours on one H200 (about 0.25–0.5 s/step once the loader
-# is warm). That fits in one 8-hour job. Three chunks are queued so a
-# walltime signal resumes instead of ending the run. The spare chunks exit
-# as soon as DONE exists.
+# Measured on one H200: about 0.2 s/step, about 2 h 07 min (IPM) and
+# 2 h 10 min (view). Three chunks are queued so a walltime signal resumes
+# instead of ending the run. The spare chunks exit as soon as DONE exists.
 #
 # A failed chunk (any exit other than 0 or the walltime's 2) writes STOP.
-# Later chunks see STOP and exit. The eval jobs depend on the last chunk
-# with afterok, so they do not run after a failure. A walltime exits 2,
-# does not write STOP, and the next afterany chunk resumes from last.pt.
+# Later chunks see STOP and exit. Eval is submitted afterok the last chunk
+# as a fallback. When a chunk writes DONE it retargets that eval onto itself
+# and cancels the spare chunks, so eval does not wait for empty walltime
+# slots. A walltime exits 2, does not write STOP, and the next afterany
+# chunk resumes from last.pt.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -25,16 +26,21 @@ cd "$(dirname "$0")/.."
 CHUNKS=3
 NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 CONDA="${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
+PYTHON="${CONDA}/bin/python"
+TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
+MAIL_USER="${LSS_MAIL_USER:-${USER}@northeastern.edu}"
 IPM_DIR="/scratch/${USER}/lss-phase2-ipm"
 VIEW_DIR="/scratch/${USER}/lss-phase2-view"
 IPM_CONFIG="configs/phase2_front.yaml"
 VIEW_CONFIG="configs/phase2_view.yaml"
+JOBS_FILE="outputs/slurm/phase2-jobs.txt"
 
 echo "Phase 2 trainval"
 echo "  batch 16, 35180 steps, lr 2e-4, 6 workers, one H200 per run"
-echo "  Estimate: 2.5–5 hours per run (about 0.25–0.5 s/step). One 8-hour job."
+echo "  Measured: about 0.2 s/step, about 2 h 07 min (IPM) and 2 h 10 min (view)."
 echo "  Queuing ${CHUNKS} chained 8-hour jobs per run so a walltime can resume."
 echo "  This script only submits jobs. It does not train on this node."
+echo "  Mail: ${MAIL_USER}"
 echo
 
 if [[ ! -f "${IPM_CONFIG}" || ! -f "${VIEW_CONFIG}" ]]; then
@@ -86,12 +92,15 @@ if [[ ${#missing[@]} -gt 0 ]]; then
   exit 1
 fi
 
-if [[ ! -x "${CONDA}/bin/python" ]]; then
+if [[ ! -x "${PYTHON}" ]]; then
   echo "Conda env is missing at ${CONDA} (no bin/python)." >&2
   echo "Create it on a CPU compute node, not this login node:" >&2
   echo "  srun --partition=short --nodes=1 --cpus-per-task=4 --mem=16G --time=02:00:00 --pty /bin/bash" >&2
   echo "  module load anaconda3/2024.06" >&2
-  echo "  conda env create --prefix ${CONDA} -f requirements/environment.yml" >&2
+  echo "  conda create --prefix ${CONDA} python=3.11 -c conda-forge" >&2
+  echo "  source activate ${CONDA}" >&2
+  echo "  pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121" >&2
+  echo "  pip install numpy matplotlib pyyaml tqdm pytest opencv-python-headless nuscenes-devkit wandb" >&2
   echo "No jobs were submitted." >&2
   exit 1
 fi
@@ -113,8 +122,15 @@ if ! command -v sbatch >/dev/null 2>&1; then
 fi
 
 export NUSCENES_ROOT
+export PYTHONNOUSERSITE=1
+export TORCH_HOME
+if ! bash scripts/check_pretrained_weights.sh "${IPM_CONFIG}" "${VIEW_CONFIG}"; then
+  echo "No jobs were submitted." >&2
+  exit 1
+fi
+
 set +e
-"${CONDA}/bin/python" tools/check_label_cache.py --config "${IPM_CONFIG}"
+"${PYTHON}" tools/check_label_cache.py --config "${IPM_CONFIG}"
 cache_rc=$?
 set -e
 if [[ "${cache_rc}" -eq 0 ]]; then
@@ -144,16 +160,19 @@ submit_chain() {
     if [[ "${i}" -eq 1 && -n "${first_dep}" ]]; then
       id="$(sbatch --parsable --dependency="${first_dep}" \
         --job-name="${job_name}" \
+        --mail-user="${MAIL_USER}" \
         --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE2_EXTERNAL_CHAIN=1,LSS_CONFIG="${config}",CHECKPOINT_DIR="${ckpt}" \
         scripts/train_phase2.sbatch)"
     elif [[ "${i}" -gt 1 ]]; then
       id="$(sbatch --parsable --dependency=afterany:"${prev}" \
         --job-name="${job_name}" \
+        --mail-user="${MAIL_USER}" \
         --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE2_EXTERNAL_CHAIN=1,LSS_CONFIG="${config}",CHECKPOINT_DIR="${ckpt}" \
         scripts/train_phase2.sbatch)"
     else
       id="$(sbatch --parsable \
         --job-name="${job_name}" \
+        --mail-user="${MAIL_USER}" \
         --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE2_EXTERNAL_CHAIN=1,LSS_CONFIG="${config}",CHECKPOINT_DIR="${ckpt}" \
         scripts/train_phase2.sbatch)"
     fi
@@ -184,6 +203,30 @@ else
   VIEW_IDS=("${CHAIN_IDS[@]}")
 fi
 
+join_ids() {
+  local IFS=","
+  printf '%s' "$*"
+}
+
+write_jobs_file() {
+  cat > "${JOBS_FILE}" <<EOF
+CACHE_JOB=${CACHE_JOB}
+FINALIZE_JOB=${FINALIZE_JOB}
+IPM_JOBS=$(join_ids ${IPM_IDS[@]+"${IPM_IDS[@]}"})
+VIEW_JOBS=$(join_ids ${VIEW_IDS[@]+"${VIEW_IDS[@]}"})
+EVAL_IPM_JOB=${EVAL_IPM:-}
+EVAL_VIEW_JOB=${EVAL_VIEW:-}
+COLLECT_JOB=${COLLECT_JOB:-}
+IPM_DIR=${IPM_DIR}
+VIEW_DIR=${VIEW_DIR}
+NUSCENES_ROOT=${NUSCENES_ROOT}
+EOF
+}
+
+# Write chunk ids before eval is submitted. A chunk that finishes later
+# reads this file to cancel its spare jobs and retarget eval.
+write_jobs_file
+
 eval_dep() {
   local count="$1"
   shift
@@ -207,11 +250,13 @@ submit_eval() {
   if [[ -n "${dep}" ]]; then
     id="$(sbatch --parsable --dependency="${dep}" \
       --job-name="${job_name}" \
+      --mail-user="${MAIL_USER}" \
       --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${config}",CHECKPOINT="${ckpt}/last.pt",EVAL_JSON="${ckpt}/eval.json" \
       scripts/eval_phase2.sbatch)"
   else
     id="$(sbatch --parsable \
       --job-name="${job_name}" \
+      --mail-user="${MAIL_USER}" \
       --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${config}",CHECKPOINT="${ckpt}/last.pt",EVAL_JSON="${ckpt}/eval.json" \
       scripts/eval_phase2.sbatch)"
   fi
@@ -227,23 +272,7 @@ COLLECT_JOB="$(sbatch --parsable \
   scripts/collect_phase2.sbatch)"
 COLLECT_JOB="${COLLECT_JOB%%;*}"
 
-join_ids() {
-  local IFS=","
-  printf '%s' "$*"
-}
-
-cat > outputs/slurm/phase2-jobs.txt <<EOF
-CACHE_JOB=${CACHE_JOB}
-FINALIZE_JOB=${FINALIZE_JOB}
-IPM_JOBS=$(join_ids ${IPM_IDS[@]+"${IPM_IDS[@]}"})
-VIEW_JOBS=$(join_ids ${VIEW_IDS[@]+"${VIEW_IDS[@]}"})
-EVAL_IPM_JOB=${EVAL_IPM}
-EVAL_VIEW_JOB=${EVAL_VIEW}
-COLLECT_JOB=${COLLECT_JOB}
-IPM_DIR=${IPM_DIR}
-VIEW_DIR=${VIEW_DIR}
-NUSCENES_ROOT=${NUSCENES_ROOT}
-EOF
+write_jobs_file
 
 echo
 echo "Submitted:"
@@ -263,13 +292,13 @@ if [[ ${#VIEW_IDS[@]} -gt 0 ]]; then
 else
   echo "  view       skipped (DONE)"
 fi
-echo "  eval-ipm   ${EVAL_IPM}    gpu-short, after the IPM chain succeeds"
-echo "  eval-view  ${EVAL_VIEW}    gpu-short, after the view chain succeeds"
+echo "  eval-ipm   ${EVAL_IPM}    gpu-short, afterok the last IPM chunk until DONE retargets it"
+echo "  eval-view  ${EVAL_VIEW}    gpu-short, afterok the last view chunk until DONE retargets it"
 echo "  collect    ${COLLECT_JOB}    writes results/results.md after both evals"
 echo
 echo "IPM and view train at the same time. Each run's later chunks are afterany,"
 echo "so a walltime resumes. A real failure writes STOP and the eval does not start."
-echo "Eval and the results table run only after the last chunk of that run exits 0."
+echo "When a chunk writes DONE it points eval at that chunk and cancels the spare chunks."
 echo
 echo "Monitor:"
 echo "  bash scripts/status_phase2.sh"
@@ -288,6 +317,7 @@ echo "Job ids are also in outputs/slurm/phase2-jobs.txt"
 echo
 echo "Scratch on Explorer is purged. These paths are not permanent:"
 echo "  conda env          ${CONDA}"
+echo "  ImageNet weights   ${TORCH_HOME}"
 echo "  label cache        /scratch/${USER}/lss-bev-cache"
 echo "  ipm checkpoints    ${IPM_DIR}"
 echo "  view checkpoints   ${VIEW_DIR}"

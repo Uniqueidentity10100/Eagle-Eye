@@ -8,7 +8,6 @@
 #SBATCH --time=08:00:00
 #SBATCH --job-name=lss-phase2
 #SBATCH --mail-type=FAIL,END
-#SBATCH --mail-user=YOUR_EMAIL@northeastern.edu
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
 
@@ -16,11 +15,14 @@
 # scripts/run_phase2_full.sh submits a fixed chain and sets
 # PHASE2_EXTERNAL_CHAIN=1, so this file does not submit a further successor.
 # A direct sbatch of this file still chains its own successor.
+# Mail goes to LSS_MAIL_USER, or ${USER}@northeastern.edu. Pass --mail-user
+# at submit time; #SBATCH lines do not expand shell variables.
 #
 # Walltime sends SIGTERM. train.py saves last.pt and exits 2. That is a
 # resume, not a failure: the next chunk starts. Any other non-zero exit
 # writes STOP and cancels a self-submitted successor. DONE means the step
-# count (or the epoch cap) is finished.
+# count (or the epoch cap) is finished. The chunk that writes DONE retargets
+# that run's eval onto itself and cancels the spare chunks.
 #
 # Stop a direct chain with scancel on CHAIN_JOB, or: touch $CHECKPOINT_DIR/STOP
 
@@ -35,12 +37,13 @@ module purge
 module load anaconda3/2024.06
 module load cuda/12.1.1
 # shellcheck disable=SC1091
-source activate "${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
+source scripts/use_lss_python.sh
 
 export NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 export CHECKPOINT_DIR="${CHECKPOINT_DIR:-/scratch/${USER}/lss-phase2-ipm}"
 export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
 export LSS_CONFIG="${LSS_CONFIG:-configs/phase2_front.yaml}"
+MAIL_USER="${LSS_MAIL_USER:-${USER}@northeastern.edu}"
 mkdir -p "${CHECKPOINT_DIR}" "${TORCH_HOME}" outputs/slurm
 
 # Compute nodes often cannot reach the wandb API. Offline runs are written
@@ -48,7 +51,7 @@ mkdir -p "${CHECKPOINT_DIR}" "${TORCH_HOME}" outputs/slurm
 # bash scripts/sync_wandb.sh.
 export WANDB_DIR="${CHECKPOINT_DIR}"
 if [[ "${WANDB_MODE:-}" != "offline" && "${WANDB_MODE:-}" != "disabled" && "${WANDB_MODE:-}" != "dryrun" ]]; then
-  if python -c 'import socket; socket.create_connection(("api.wandb.ai", 443), 5)'; then
+  if "${LSS_PYTHON}" -c 'import socket; socket.create_connection(("api.wandb.ai", 443), 5)'; then
     echo "api.wandb.ai is reachable. wandb will log online."
   else
     echo "api.wandb.ai is not reachable from this compute node. Setting WANDB_MODE=offline."
@@ -85,6 +88,10 @@ cancel_later_chunks() {
   done < "${jobs_file}"
 }
 
+release_eval() {
+  bash scripts/phase2_release_eval.sh outputs/slurm/phase2-jobs.txt "${CHECKPOINT_DIR}" "${SLURM_JOB_ID}"
+}
+
 if [[ -f "${CHECKPOINT_DIR}/STOP" ]]; then
   echo "Found ${CHECKPOINT_DIR}/STOP. Not training. The chain stops here."
   cancel_later_chunks
@@ -93,6 +100,7 @@ fi
 
 if [[ -f "${CHECKPOINT_DIR}/DONE" ]]; then
   echo "Found ${CHECKPOINT_DIR}/DONE. Training already finished."
+  release_eval
   exit 0
 fi
 
@@ -100,6 +108,7 @@ CHAIN_JOB=""
 if [[ "${PHASE2_EXTERNAL_CHAIN:-0}" != "1" ]]; then
   if NEXT=$(sbatch --dependency=afterany:"${SLURM_JOB_ID}" \
       --job-name="${SLURM_JOB_NAME}" \
+      --mail-user="${MAIL_USER}" \
       --export=ALL,LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${CHECKPOINT_DIR}",NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE2_EXTERNAL_CHAIN=0 \
       --parsable "$0"); then
     CHAIN_JOB="${NEXT}"
@@ -112,7 +121,7 @@ if [[ "${PHASE2_EXTERNAL_CHAIN:-0}" != "1" ]]; then
 fi
 
 set +e
-python train.py --config "${LSS_CONFIG}"
+"${LSS_PYTHON}" train.py --config "${LSS_CONFIG}"
 code=$?
 set -e
 
@@ -121,6 +130,7 @@ if [[ -f "${CHECKPOINT_DIR}/DONE" ]]; then
   if [[ -n "${CHAIN_JOB}" ]]; then
     scancel "${CHAIN_JOB}" || true
   fi
+  release_eval
   exit 0
 fi
 

@@ -287,6 +287,9 @@ def test_launcher_and_status_scripts_parse():
         "scripts/collect_phase2.sbatch",
         "scripts/eval_phase2.sbatch",
         "scripts/sync_wandb.sh",
+        "scripts/use_lss_python.sh",
+        "scripts/phase2_release_eval.sh",
+        "scripts/check_pretrained_weights.sh",
     ):
         subprocess.check_call(["bash", "-n", name], cwd=ROOT)
     assert "purged" in launcher

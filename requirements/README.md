@@ -17,4 +17,14 @@ pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorc
 pip install numpy matplotlib pyyaml tqdm pytest opencv-python-headless nuscenes-devkit wandb
 ```
 
-A pinned lock file will be added later from `pip freeze` on the cluster.
+A pinned lock file will be added later from `pip freeze` on the cluster as
+`requirements/lock-explorer.txt`.
+
+GPU nodes have no internet. After the env exists, cache ImageNet weights on
+the same kind of CPU compute node:
+
+```bash
+export PYTHONNOUSERSITE=1
+export TORCH_HOME=/scratch/$USER/torch
+/scratch/$USER/envs/lss/bin/python tools/cache_weights.py
+```

@@ -57,6 +57,12 @@ def require_metadata(root: Path | str, version: str) -> None:
     )
 
 
+OPTIONAL_CAMERA_ONLY: tuple[str, ...] = (
+    "samples/LIDAR_TOP",
+    "sweeps/LIDAR_TOP",
+)
+
+
 def layout_rows(root: Path | str, version: str) -> list[tuple[str, Path, bool]]:
     """Present/missing rows for metadata, sensor folders, and map expansion."""
     base = Path(root)

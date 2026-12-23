@@ -23,9 +23,9 @@ cd "${SLURM_SUBMIT_DIR}"
 module purge
 module load anaconda3/2024.06
 # shellcheck disable=SC1091
-source activate "${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
+source scripts/use_lss_python.sh
 
 export NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 mkdir -p outputs/slurm
 
-python tools/finalize_label_cache.py --config configs/phase2_front.yaml
+"${LSS_PYTHON}" tools/finalize_label_cache.py --config configs/phase2_front.yaml

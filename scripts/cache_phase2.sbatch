@@ -26,7 +26,7 @@ cd "${SLURM_SUBMIT_DIR}"
 module purge
 module load anaconda3/2024.06
 # shellcheck disable=SC1091
-source activate "${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
+source scripts/use_lss_python.sh
 
 export NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
@@ -35,12 +35,12 @@ mkdir -p "${TORCH_HOME}" outputs/slurm
 SHARD="${SLURM_ARRAY_TASK_ID:?array task id is required}"
 NSHARDS="${NUM_SHARDS:-16}"
 
-python tools/precompute_labels.py \
+"${LSS_PYTHON}" tools/precompute_labels.py \
   --config configs/phase2_front.yaml \
   --split train \
   --shard-index "${SHARD}" \
   --num-shards "${NSHARDS}"
-python tools/precompute_labels.py \
+"${LSS_PYTHON}" tools/precompute_labels.py \
   --config configs/phase2_front.yaml \
   --split val \
   --shard-index "${SHARD}" \

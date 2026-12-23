@@ -206,9 +206,9 @@ Submit training only through SLURM, from the repo root:
 
 ```bash
 mkdir -p outputs/slurm
-sbatch scripts/debug_gpu_short.sbatch
-LSS_DUMMY=1 sbatch scripts/debug_gpu_short.sbatch
-sbatch scripts/train_gpu.sbatch
+sbatch --mail-user="${LSS_MAIL_USER:-${USER}@northeastern.edu}" scripts/debug_gpu_short.sbatch
+LSS_DUMMY=1 sbatch --mail-user="${LSS_MAIL_USER:-${USER}@northeastern.edu}" scripts/debug_gpu_short.sbatch
+sbatch --mail-user="${LSS_MAIL_USER:-${USER}@northeastern.edu}" scripts/train_gpu.sbatch
 ```
 
 `LSS_DUMMY=1` is the pre-data CUDA smoke (five synthetic steps on gpu-short).

@@ -8,18 +8,17 @@
 #SBATCH --time=02:00:00
 #SBATCH --job-name=lss-phase2-eval
 #SBATCH --mail-type=FAIL,END
-#SBATCH --mail-user=YOUR_EMAIL@northeastern.edu
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
 
 # Val-split IoU for a Phase 2 checkpoint. gpu-short, so this does not run on
 # a login node. From the repo root, after training has written last.pt:
 #   mkdir -p outputs/slurm
-#   sbatch scripts/eval_phase2.sbatch
+#   sbatch --mail-user="${LSS_MAIL_USER:-${USER}@northeastern.edu}" scripts/eval_phase2.sbatch
 # View transformer instead of IPM:
 #   LSS_CONFIG=configs/phase2_view.yaml \
 #   CHECKPOINT=/scratch/$USER/lss-phase2-view/last.pt \
-#     sbatch scripts/eval_phase2.sbatch
+#     sbatch --mail-user="${LSS_MAIL_USER:-${USER}@northeastern.edu}" scripts/eval_phase2.sbatch
 
 set -euo pipefail
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
@@ -32,7 +31,7 @@ module purge
 module load anaconda3/2024.06
 module load cuda/12.1.1
 # shellcheck disable=SC1091
-source activate "${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
+source scripts/use_lss_python.sh
 
 export NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
@@ -41,4 +40,4 @@ export CHECKPOINT="${CHECKPOINT:-/scratch/${USER}/lss-phase2-ipm/last.pt}"
 export EVAL_JSON="${EVAL_JSON:-$(dirname "${CHECKPOINT}")/eval.json}"
 mkdir -p "${TORCH_HOME}" outputs/slurm "$(dirname "${EVAL_JSON}")"
 
-python eval.py --config "${LSS_CONFIG}" --checkpoint "${CHECKPOINT}"
+"${LSS_PYTHON}" eval.py --config "${LSS_CONFIG}" --checkpoint "${CHECKPOINT}"

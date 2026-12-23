@@ -13,7 +13,7 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 
 ### Phases
 1. Setup + data sanity check: DONE
-2. Front-camera baselines (backward IPM, MLP view transformer): code DONE, overfit verified, full trainval run NOT yet launched
+2. Front-camera baselines (backward IPM, MLP view transformer): DONE. Full trainval on Explorer, commit `45c959ab1e7a`, seed 42, eval on `v1.0-trainval/val` (6019 samples).
 3. Full 6-camera LSS model
 4. Ablations (cameras, backbone, resolution)
 5. Temporal fusion (warp past BEV features with ego-motion)
@@ -24,7 +24,7 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 ## Repo
 - GitHub: https://github.com/Uniqueidentity10100/Eagle-Eye
 - Object format: SHA-1 (40-char hashes). On Explorer, `git rev-parse --show-object-format` prints `sha1`.
-- Working branch: `cursor/phase2-front-baseline-7f4a` (PR #1 into main). Merge only after full-run results are verified.
+- Working branch: `cursor/phase2-front-baseline-7f4a` (PR #1 into main). Merge only after a visual check of the full-run results.
 - Every result row must record git commit, config, and seed.
 
 ## Conventions (do not break)
@@ -45,34 +45,48 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 | Backward IPM | 0.7885 | 0.4416 | 0.9943 | 0.9884 |
 | View transformer | 1.0000 | 1.0000 | 1.0000 | 1.0000 (memorization, expected) |
 
+## Phase 2 trainval results (commit 45c959ab1e7a, seed 42, v1.0-trainval/val, 6019 samples)
+Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM) and 2 h 10 min (view), about 0.2 s/step. Final train-batch visible vehicle IoU for IPM was 0.249 vs 0.288 on val (no overfitting gap). Full table: `results/results.md`.
+
+| run | vehicle@0.5 | drivable@0.5 | vehicle_visible | drivable_visible | vehicle_best | drivable_best | veh 0-20 | veh 20-35 | veh 35-50 | veh day | veh night | veh rain | drv day | drv night | drv rain |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| phase2-ipm-resnet18 (backward IPM) | 0.1148 | 0.2244 | 0.2884 | 0.7027 | 0.1188@0.40 | 0.3310@0.25 | 0.1415 | 0.1246 | 0.0936 | 0.1135 | 0.1535 | 0.0991 | 0.2228 | 0.2535 | 0.2073 |
+| phase2-view-resnet18 (MLP view transformer) | 0.0408 | 0.4786 | 0.0507 | 0.6516 | 0.0639@0.25 | 0.5036@0.30 | 0.0674 | 0.0333 | 0.0181 | 0.0414 | 0.0186 | 0.0368 | 0.4841 | 0.3857 | 0.4472 |
+
+- IPM wins vehicles about 6x in the visible region (0.288 vs 0.051): explicit geometry generalizes; the MLP view transform memorized 4 overfit samples but does not generalize to small objects.
+- The view transformer's higher full-grid drivable IoU (0.479 vs 0.224) comes mostly from regions outside the front camera's view, where it predicts a learned road prior. Inside the visible region IPM is better (0.703 vs 0.652). Full-grid drivable IoU rewards guessing for front-only models, which is why visible-region IoU is reported alongside.
+- Open questions for Phase 6: IPM vehicle IoU is higher at night (0.154) than in daytime (0.114), likely a small-sample effect; count val night samples before interpreting. Best-threshold columns are tuned on val, so they are a calibration diagnostic, not a headline. This eval counted 602 night, 5417 day, and 1088 rain samples.
+
 ## Compute: Northeastern Explorer HPC cluster
 - Access ONLY through the browser: http://ood.explorer.northeastern.edu -> Clusters -> Explorer Shell Access. SSH from my Mac is not available (key auth rejected by the cluster); do not suggest SSH, scp, or rsync from the laptop.
 - You (Claude Code) cannot run commands on the cluster. Give me exact commands to paste into the browser shell, and tell me what output to expect.
 - SLURM. Partitions: `gpu` (1 GPU, 8 h max), `gpu-short` (2 h max, higher priority), `short` (CPU). H200 GPUs.
 - Never run heavy work on the login node. Installs and data processing go in `srun --pty bash` or sbatch jobs.
-- `/scratch/$USER` holds the dataset, conda env (`/scratch/$USER/envs/lss`), label cache, and checkpoints. Scratch is purged and the cluster is near storage limits: keep only what's needed, and the collect job copies results to `$HOME/lss-results/<run-name>`.
+- `/scratch/$USER` holds the dataset, conda env (`/scratch/$USER/envs/lss`), label cache, ImageNet weights (`/scratch/$USER/torch`), and checkpoints. Scratch is purged and the cluster is near storage limits: keep only what's needed, and the collect job copies results to `$HOME/lss-results/<run-name>`.
 - Code lives in `~/Eagle-Eye`.
 - wandb: jobs fall back to offline mode if api.wandb.ai is unreachable; sync with `bash scripts/sync_wandb.sh` from the login node.
+- GPU nodes have no outbound internet. Cache ImageNet weights on a CPU compute node with `tools/cache_weights.py` before submitting training. The launcher refuses to submit if those files are missing.
+- Jobs call `"${CONDA_PREFIX_LSS:-/scratch/$USER/envs/lss}/bin/python"` with `PYTHONNOUSERSITE=1`, and fail if `sys.prefix` is not that env.
 - Explorer env is pip, not `requirements/environment.yml`. The pytorch/nvidia conda channels stopped publishing after torch 2.5. Create python=3.11 from conda-forge at `/scratch/$USER/envs/lss`, then:
   `pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121`
   `pip install numpy matplotlib pyyaml tqdm pytest opencv-python-headless nuscenes-devkit wandb`
-  `environment.yml` stays in the repo for reference. A pinned lock file will be added later from `pip freeze` on the cluster. See `requirements/README.md`.
+  `environment.yml` stays in the repo for reference. A pinned lock file will be added later from `pip freeze` on the cluster (`requirements/lock-explorer.txt`). See `requirements/README.md`.
 
 ## Pipeline scripts (already built)
-- `bash scripts/run_phase2_full.sh`: checks prerequisites, submits label cache -> IPM and view-transformer training (3 chained 8 h chunks each, auto-resume) -> eval (gpu-short) -> collect into results/results.md. A STOP file blocks relaunch after a real failure; DONE marks a finished run.
+- `bash scripts/run_phase2_full.sh`: checks prerequisites, including cached ImageNet weights, submits label cache -> IPM and view-transformer training (3 chained 8 h chunks each, auto-resume) -> eval (gpu-short) -> collect into results/results.md. A STOP file blocks relaunch after a real failure; DONE marks a finished run. The chunk that writes DONE cancels that run's spare chunks and retargets eval onto itself.
 - `bash scripts/status_phase2.sh`: job states, steps, latest IoU, flags NaN or stalled runs.
 - `scripts/eval_phase2.sbatch`: val eval on gpu-short.
+- `bash scripts/check_pretrained_weights.sh`: Phase 2 and later launchers call this before sbatch.
 
 ## Next steps (where we are now)
-1. In the browser shell: `git --version` (need 2.30+), `sinfo -p gpu`, clone the repo, check out the working branch, `git rev-parse HEAD`.
-2. `df -h /scratch/$USER` to check space before downloading.
-3. Create the conda env on a compute node (not the login node) with the pip commands in `requirements/README.md`.
-4. Download nuScenes v1.0-trainval + map expansion (needs nuscenes.org account) into `/scratch/$USER/nuscenes`, on a compute or transfer node.
-5. Launch `bash scripts/run_phase2_full.sh`; watch the first hour (0.25–0.5 s/step, loss falling, predictions in front of ego, correct left/right).
-6. Review val results, then build Phase 3 (6-camera LSS).
+1. Phase 2 is done. Review the val table and the visual check, then merge PR #1.
+2. Phase 3 next: full 6-camera Lift-Splat-Shoot on the same grid, labels, and budget. The Phase 3 launcher must call `scripts/check_pretrained_weights.sh` before submit, and jobs must use the same absolute interpreter path.
 
 ## Interview log (bugs worth explaining)
 - BN with batch size 2 broke eval (0.277 -> 0.002 IoU). Fix: frozen backbone BN + GroupNorm decoder.
 - Forward-splat IPM covered 54/1045 visible vehicle cells. Fix: backward grid_sample IPM; visible IoU 0.31 -> 0.99.
 - Visualization drew the BEV mirrored while stored labels were correct; fixed the display flip, not the data.
 - SIGTERM handler saved mid-iteration, so the checkpoint had the new weights but the old step. Fix: the handler only sets a flag, and the save runs after the iteration counters update.
+- GPU nodes have no internet: the pretrained-weight download hung and crashed. Fix: pre-cache weights + preflight check.
+- Job ran the wrong Python, inherited from the launch shell. Fix: absolute interpreter path, PYTHONNOUSERSITE, fail-fast sys.prefix check.
+- Spare walltime chunks blocked eval for hours. Fix: the finishing chunk cancels spares and releases eval.

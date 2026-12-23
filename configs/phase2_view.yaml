@@ -52,7 +52,7 @@ train:
   drivable_loss_weight: 1.0
   focal: false
   focal_gamma: 2.0
-  save_every: 200
+  save_every: 1000
   log_images_every: 200
   checkpoint_dir: /scratch/${USER}/lss-phase2-view
 wandb:

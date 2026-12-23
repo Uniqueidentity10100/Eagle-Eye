@@ -178,7 +178,19 @@ bash scripts/run_phase2_full.sh
 
 The script checks that `v1.0-trainval` and the map expansion are under
 `/scratch/$USER/nuscenes` (or `NUSCENES_ROOT`), that the conda env exists at
-`/scratch/$USER/envs/lss`, and that `outputs/slurm` exists. It then submits:
+`/scratch/$USER/envs/lss`, that ImageNet weights are already in
+`/scratch/$USER/torch`, and that `outputs/slurm` exists. GPU nodes have no
+internet, so cache those weights on a CPU compute node first:
+
+```bash
+srun --partition=short --nodes=1 --cpus-per-task=2 --mem=8G --time=00:30:00 --pty /bin/bash
+module load anaconda3/2024.06
+export PYTHONNOUSERSITE=1
+export TORCH_HOME=/scratch/$USER/torch
+"${CONDA_PREFIX_LSS:-/scratch/$USER/envs/lss}/bin/python" tools/cache_weights.py
+```
+
+It then submits:
 
 1. A 16-way CPU array on `short` that writes cached labels, unless
    `lss-bev-cache/v1.0-trainval/manifest.json` is already complete and matches
@@ -189,8 +201,10 @@ The script checks that `v1.0-trainval` and the map expansion are under
 3. Three 8-hour chunks per run, chained with `afterany`. A walltime signal
    saves `last.pt` and exits 2, and the next chunk resumes. A real failure
    writes `STOP` and the later chunks exit instead of resubmitting.
-4. A gpu-short val eval for each run, `afterok` the last chunk, so a failed
-   or timed-out last chunk does not score a half-finished model.
+4. A gpu-short val eval for each run. The launcher submits it `afterok` the
+   last chunk as a fallback. When a chunk writes `DONE`, it retargets that
+   eval onto itself and cancels the spare chunks, so eval does not wait for
+   empty walltime slots. A `STOP` file still keeps eval from starting.
 5. A final CPU job that rewrites `results/results.md` from the two eval JSON
    files. Each row includes the git commit and the seed stored in the checkpoint.
 
@@ -209,7 +223,7 @@ The printed job ids look like this (the numbers come from `sbatch`):
 ```text
 Phase 2 trainval
   batch 16, 35180 steps, lr 2e-4, 6 workers, one H200 per run
-  Estimate: 2.5–5 hours per run (about 0.25–0.5 s/step). One 8-hour job.
+  Measured: about 0.2 s/step, about 2 h 07 min (IPM) and 2 h 10 min (view).
   Queuing 3 chained 8-hour jobs per run so a walltime can resume.
   This script only submits jobs. It does not train on this node.
 
@@ -220,8 +234,8 @@ Submitted:
   finalize   12346    afterok:12345
   ipm        12347,12348,12349    configs/phase2_front.yaml -> /scratch/$USER/lss-phase2-ipm
   view       12350,12351,12352    configs/phase2_view.yaml -> /scratch/$USER/lss-phase2-view
-  eval-ipm   12353    gpu-short, after the IPM chain succeeds
-  eval-view  12354    gpu-short, after the view chain succeeds
+  eval-ipm   12353    gpu-short, afterok the last IPM chunk until DONE retargets it
+  eval-view  12354    gpu-short, afterok the last view chunk until DONE retargets it
   collect    12355    writes results/results.md after both evals
 
 Monitor:
@@ -261,13 +275,13 @@ frozen, and this is a fine-tune of an ImageNet encoder.
 nuScenes trainval has 28,130 train keyframes. At batch 16 that is 1,759 steps
 per epoch, and 20 epochs is 35,180 steps (`train.steps`). The chain writes
 `DONE` at that step, or when the epoch loop ends if the split is shorter.
-The step time below is an estimate from the model size (one camera, ResNet-18,
-224×480, cached labels), not a measurement from an H200 in this repo: about
-0.25–0.5 seconds per step once the loader is warm, so about 2.5–5 hours per
-run. That is one 8-hour job. The two spare chunks cover a slow loader (up to
-roughly 2 seconds per step across 24 hours of slots) and exit immediately
-once `DONE` is present. Val is 6,019 keyframes, about 376 steps, and should
-finish well inside the 2-hour gpu-short eval job.
+On one H200 the full trainval runs measured about 0.2 seconds per step:
+about 2 h 07 min for IPM and 2 h 10 min for the view transformer, both inside
+one 8-hour job. The two spare chunks cover a slow loader and a walltime
+resume. When a chunk writes `DONE`, it cancels those spare chunks and
+retargets eval onto itself. Full configs save every 1000 steps. Val is 6,019
+keyframes, about 376 steps, and should finish well inside the 2-hour
+gpu-short eval job.
 
 Eval uses threshold 0.5 on the full grid as the headline number, plus a sweep
 for the best threshold, distance bands 0–20 m, 20–35 m, and 35–50 m, and
