@@ -15,6 +15,7 @@ import torch.nn as nn
 
 from models.backbone import Backbone
 from models.bev_head import BEVHead
+from models.encoder import Encoder
 from models.lift import Lift
 from models.splat import Splat
 
@@ -93,11 +94,21 @@ class LiftSplatShoot(nn.Module):
         backbone_channels: int = 64,
         context_channels: int = 64,
         num_classes: int = 2,
+        backbone: str = "tiny",
+        pretrained: bool = False,
     ) -> None:
         super().__init__()
         centers = depth_bin_centers(d_bound)
-        self.backbone = Backbone(backbone_channels)
-        self.lift = Lift(backbone_channels, context_channels, int(centers.numel()))
+        # Phase 1 configs omit model.backbone and keep the tiny GroupNorm CNN.
+        # Phase 3 sets resnet18 so the six-camera run uses the same frozen
+        # ImageNet encoder as the front-camera baselines.
+        if backbone == "tiny":
+            self.backbone = Backbone(backbone_channels)
+            feature_channels = backbone_channels
+        else:
+            self.backbone = Encoder(backbone, backbone_channels, pretrained)
+            feature_channels = backbone_channels
+        self.lift = Lift(feature_channels, context_channels, int(centers.numel()))
         self.splat = Splat(x_bound, y_bound)
         self.head = BEVHead(context_channels, num_classes)
         self.register_buffer("depth_bins", centers)
@@ -137,11 +148,15 @@ def build_model(cfg: dict):
         return build_front(cfg)
     if kind != "lss":
         raise ValueError(f"model.kind must be lss, ipm, or view_transform, got {kind}")
+    model_cfg = cfg["model"]
+    channels = int(model_cfg.get("channels", model_cfg.get("backbone_channels", 64)))
     return LiftSplatShoot(
         x_bound=tuple(cfg["bev"]["x_bound"]),
         y_bound=tuple(cfg["bev"]["y_bound"]),
         d_bound=tuple(cfg["bev"]["d_bound"]),
-        backbone_channels=int(cfg["model"]["backbone_channels"]),
-        context_channels=int(cfg["model"]["context_channels"]),
+        backbone_channels=channels,
+        context_channels=int(model_cfg.get("context_channels", channels)),
         num_classes=len(cfg["classes"]),
+        backbone=str(model_cfg.get("backbone", "tiny")),
+        pretrained=bool(model_cfg.get("pretrained", False)),
     )

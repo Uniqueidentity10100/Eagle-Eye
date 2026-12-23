@@ -189,6 +189,13 @@ the label rules, and the commands live in `docs/phase2.md`. On Explorer, from
 the repo root, `bash scripts/run_phase2_full.sh` submits the cache, both
 training runs, val eval, and the results table.
 
+## Phase 3
+
+Phase 3 is the six-camera Lift-Splat-Shoot model. Commands and the eval-release
+debug check live in `docs/phase3.md`. Run `bash scripts/run_phase3_debug.sh`
+first, then `bash scripts/report_phase3_release.sh`. The full chain is
+`bash scripts/run_phase3_full.sh`.
+
 ## Commands
 
 ```bash

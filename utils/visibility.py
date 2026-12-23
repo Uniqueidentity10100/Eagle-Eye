@@ -123,3 +123,40 @@ def frustum_mask(
         inside = between & (depth > 0.1) & (radius <= float(max_range) + 1e-6)
         masks.append(torch.from_numpy(np.ascontiguousarray(inside)))
     return torch.stack(masks, dim=0).to(device=extrinsics.device)
+
+
+def surround_mask(
+    intrinsics: torch.Tensor,
+    extrinsics: torch.Tensor,
+    image_hw: tuple[int, int],
+    x_bound,
+    y_bound,
+    max_range: float = 50.0,
+) -> torch.Tensor:
+    """Union of each camera's ground wedge. Shape (B, rows, cols).
+
+    A six-camera sample keeps a cell when any surround camera sees that ground
+    point. Full-grid IoU stays the headline; this mask is the visible-region
+    companion for a model that is not front-only.
+    """
+    if intrinsics.ndim != 4 or extrinsics.ndim != 4:
+        raise ValueError(
+            f"surround mask expects intrinsics (B, N, 3, 3) and extrinsics (B, N, 4, 4), "
+            f"got {tuple(intrinsics.shape)} and {tuple(extrinsics.shape)}"
+        )
+    if intrinsics.shape[:2] != extrinsics.shape[:2]:
+        raise ValueError("intrinsics and extrinsics camera counts differ")
+    union = None
+    for camera in range(intrinsics.shape[1]):
+        mask = frustum_mask(
+            intrinsics[:, camera],
+            extrinsics[:, camera],
+            image_hw,
+            x_bound,
+            y_bound,
+            max_range=max_range,
+        )
+        union = mask if union is None else (union | mask)
+    if union is None:
+        raise ValueError("surround mask needs at least one camera")
+    return union
