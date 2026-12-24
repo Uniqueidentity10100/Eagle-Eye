@@ -1,6 +1,8 @@
 """Login-node status for the Phase 2 chain. Reads logs and asks SLURM.
 
-Does not train, evaluate, or open nuScenes.
+Does not train, evaluate, or open nuScenes. progress.json is status only;
+resume itself reads last.pt. Flags cover a NaN loss and a chunk whose step
+did not advance after the job left the queue.
 """
 
 from __future__ import annotations
@@ -19,6 +21,9 @@ def _run_flags():
 
     ``utils/__init__.py`` pulls in the dataset, which needs OpenCV. The
     status command has to run with the login node's python3.
+
+    Returns:
+        The ``run_flags`` callable from utils/status.py.
     """
     import importlib.util
 
@@ -36,6 +41,14 @@ JOBS_FILE = ROOT / "outputs" / "slurm" / "phase2-jobs.txt"
 
 
 def _read_json(path: Path) -> dict | None:
+    """Load a JSON object, or None if the file is missing or invalid.
+
+    Args:
+        path: File to read.
+
+    Returns:
+        Parsed dict, or None when the file is absent or not JSON.
+    """
     if not path.is_file():
         return None
     try:
@@ -45,6 +58,14 @@ def _read_json(path: Path) -> dict | None:
 
 
 def _jobs() -> dict[str, str]:
+    """Parse outputs/slurm/phase2-jobs.txt into KEY=value pairs.
+
+    Comment lines and lines without ``=`` are skipped. Missing file yields
+    an empty dict so status can still print squeue.
+
+    Returns:
+        Mapping of job-file keys to string values.
+    """
     if not JOBS_FILE.is_file():
         return {}
     found = {}
@@ -57,6 +78,15 @@ def _jobs() -> dict[str, str]:
 
 
 def _run(command: list[str]) -> str:
+    """Run a SLURM CLI and return combined stdout, or empty on failure.
+
+    Args:
+        command: Argv list, typically squeue or sacct.
+
+    Returns:
+        Captured text. Empty string if the binary is missing or the command
+        failed, so a laptop without SLURM still prints the rest of the report.
+    """
     try:
         return subprocess.check_output(command, stderr=subprocess.STDOUT, text=True)
     except FileNotFoundError:
@@ -66,6 +96,14 @@ def _run(command: list[str]) -> str:
 
 
 def _age(path: Path) -> str:
+    """Human-readable age of last.pt from its mtime.
+
+    Args:
+        path: Checkpoint path.
+
+    Returns:
+        ``no last.pt``, or an age in seconds, minutes, or hours.
+    """
     if not path.is_file():
         return "no last.pt"
     seconds = max(0.0, time.time() - path.stat().st_mtime)
@@ -77,6 +115,15 @@ def _age(path: Path) -> str:
 
 
 def _tail(path: Path, lines: int = 8) -> str:
+    """Last lines of a log, or a placeholder when the log is missing.
+
+    Args:
+        path: Log file.
+        lines: How many trailing lines to keep.
+
+    Returns:
+        Joined tail text, or a short placeholder string.
+    """
     if not path.is_file():
         return "(no log yet)"
     text = path.read_text(errors="replace").splitlines()
@@ -86,11 +133,27 @@ def _tail(path: Path, lines: int = 8) -> str:
 
 
 def _newest(pattern: str) -> Path | None:
+    """Newest file matching a glob under the repo root, by mtime.
+
+    Args:
+        pattern: Glob relative to ROOT, such as outputs/slurm/lss-ipm-*.out.
+
+    Returns:
+        The newest match, or None when nothing matches.
+    """
     matches = sorted(ROOT.glob(pattern), key=lambda path: path.stat().st_mtime)
     return matches[-1] if matches else None
 
 
 def _running_ids() -> set[str]:
+    """Job ids currently in this user's squeue, including array parents.
+
+    Array tasks appear as ``123_4``. Both the parent id and the full task id
+    are kept so a chunk.json slurm_job_id can match either form.
+
+    Returns:
+        Set of id strings. Empty when squeue is unavailable.
+    """
     text = _run(["squeue", "-u", os.environ.get("USER", ""), "-h", "-o", "%i"])
     if not text:
         return set()
@@ -105,6 +168,14 @@ def _running_ids() -> set[str]:
 
 
 def _fmt(value) -> str:
+    """Format a status number for printing.
+
+    Args:
+        value: None, float, or other printable value.
+
+    Returns:
+        ``n/a``, a four-decimal float, or str(value).
+    """
     if value is None:
         return "n/a"
     if isinstance(value, float):
@@ -113,6 +184,13 @@ def _fmt(value) -> str:
 
 
 def _report_run(name: str, directory: Path, running: set[str]) -> None:
+    """Print one run's progress, val IoU, checkpoint age, flags, and log tail.
+
+    Args:
+        name: ``ipm`` or ``view``. Selects the SLURM log prefix.
+        directory: Checkpoint directory with progress.json, last.pt, DONE, STOP.
+        running: Job ids currently in squeue.
+    """
     progress = _read_json(directory / "progress.json") or {}
     chunk = _read_json(directory / "chunk.json")
     done = (directory / "DONE").is_file()
@@ -157,6 +235,12 @@ def _report_run(name: str, directory: Path, running: set[str]) -> None:
 
 
 def main() -> None:
+    """Print queue state, sacct for recorded job ids, and both Phase 2 runs.
+
+    Reads the jobs file written by run_phase2_full.sh. Checkpoint directories
+    default to /scratch/$USER/lss-phase2-ipm and ...-view when the file omits
+    them. Does not start training or eval.
+    """
     jobs = _jobs()
     user = os.environ.get("USER", "")
     print(f"Phase 2 status for {user or 'this user'}")

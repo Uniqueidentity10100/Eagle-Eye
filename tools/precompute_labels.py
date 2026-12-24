@@ -3,7 +3,9 @@
 The npz files land under labels.cache_dir/{version}/{split}/ on scratch.
 Training then loads them instead of walking the map expansion every step.
 Run train and val before the matching training job. Mini and trainval do
-not share a directory, because the version is part of the path.
+not share a directory, because the version is part of the path. Stored
+grids keep row increasing with ego forward and column with ego left; they
+are not flipped.
 """
 
 from __future__ import annotations
@@ -24,6 +26,17 @@ log = logging.getLogger("precompute")
 
 
 def main() -> None:
+    """Rasterize this shard's BEV labels and write npz files.
+
+    Shard ownership is index modulo num_shards, so an array job can split a
+    split without overlapping tokens. Augmentation is off: the cache stores
+    the unaugmented target. Categories and min_visibility are required so a
+    cache cannot be written with an implicit label spec.
+
+    Raises:
+        ValueError: If the shard index is out of range, or the config lacks
+            labels.cache_dir, labels.categories, or labels.min_visibility.
+    """
     parser = argparse.ArgumentParser(description="Precompute vehicle and drivable BEV labels")
     parser.add_argument("--config", default="configs/phase2_front.yaml")
     parser.add_argument("--split", required=True, choices=("train", "val"))

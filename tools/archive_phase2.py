@@ -2,7 +2,8 @@
 
 Checkpoints are copied only when they are at or under the size limit.
 A missing best.pt, or a file over the limit, is a warning. The config and
-the results JSON are still copied.
+the results JSON are still copied. Scratch is purged, so the collect job
+uses this to keep a run under $HOME/lss-results.
 """
 
 from __future__ import annotations
@@ -24,7 +25,25 @@ def archive_run(
     extra_files: list[Path],
     max_bytes: int,
 ) -> list[str]:
-    """Copy the run. Returns warning strings. Does not raise for a skipped file."""
+    """Copy the run. Returns warning strings. Does not raise for a skipped file.
+
+    Config, extra JSON, and run.json are copied when present. best.pt and
+    last.pt are copied only when they exist and are at most max_bytes, so a
+    large checkpoint stays on scratch instead of filling the home quota.
+
+    Args:
+        checkpoint_dir: Directory that holds last.pt, best.pt, and run.json.
+        dest_dir: Destination directory. Created if missing.
+        config_path: YAML config copied under its own filename.
+        extra_files: Additional files, typically eval JSON, copied by name.
+        max_bytes: Inclusive size limit for each checkpoint, in bytes.
+
+    Returns:
+        Warning strings for missing files and checkpoints left on scratch.
+
+    Raises:
+        ValueError: If max_bytes is less than 1.
+    """
     if max_bytes < 1:
         raise ValueError(f"max_bytes must be positive, got {max_bytes}")
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -59,6 +78,17 @@ def archive_run(
 
 
 def _run_name(config_path: Path) -> str:
+    """Read run.name from a YAML config so the archive folder matches the run.
+
+    Args:
+        config_path: Path to the training YAML.
+
+    Returns:
+        The run name string.
+
+    Raises:
+        SystemExit: If the file is not a mapping with run.name.
+    """
     import yaml
 
     data = yaml.safe_load(config_path.read_text())
@@ -69,6 +99,15 @@ def _run_name(config_path: Path) -> str:
 
 
 def main() -> None:
+    """Parse CLI flags and archive one Phase 2 run.
+
+    Destination defaults to $LSS_RESULTS_DIR, then $HOME/lss-results. The
+    run folder is named from the config's run.name. Warnings go to stderr;
+    a skipped checkpoint does not fail the process.
+
+    Returns:
+        None. Prints the destination path and any warnings.
+    """
     parser = argparse.ArgumentParser(description="Archive a Phase 2 run off scratch")
     parser.add_argument("--dest-root", default=None, help="Defaults to $HOME/lss-results")
     parser.add_argument("--checkpoint-dir", required=True)

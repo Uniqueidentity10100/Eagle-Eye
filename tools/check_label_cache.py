@@ -2,7 +2,9 @@
 
 This reads one JSON file. It does not open nuScenes, rasterize maps, or
 train. The launcher runs it on the login node to decide whether to skip
-the cache array.
+the cache array. A passing check means every trainval sample hits the
+cache; a complete mini cache does not satisfy a trainval config because
+the version is part of the path.
 """
 
 from __future__ import annotations
@@ -20,6 +22,17 @@ from utils.config import load_config
 
 
 def main() -> None:
+    """Compare the on-disk label manifest with this config's train and val specs.
+
+    Builds the same label_spec the cache writer stored: version, split, BEV
+    bounds, vehicle categories, and min_visibility. Exit 0 means the manifest
+    is complete and both specs match. Exit 2 means the cache is not finalized.
+    Exit 1 means the manifest disagrees with the config.
+
+    Raises:
+        SystemExit: With the manifest_status code, or 1 if the config lacks
+            labels.cache_dir, labels.categories, or labels.min_visibility.
+    """
     parser = argparse.ArgumentParser(description="Check the Phase 2 label-cache manifest")
     parser.add_argument("--config", default="configs/phase2_front.yaml")
     args = parser.parse_args()

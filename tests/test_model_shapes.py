@@ -1,4 +1,8 @@
-"""CPU forward of the LSS model. No dataset and no pretrained weights."""
+"""CPU forward of the LSS model. No dataset and no pretrained weights.
+
+Splat binning matches the stored BEV convention: row grows with ego forward,
+column with ego left. A point at (0.1, 0.1) lands in cell (100, 100).
+"""
 
 from __future__ import annotations
 
@@ -15,6 +19,12 @@ BOUNDS = (-50.0, 50.0, 0.5)
 
 
 def test_splat_known_point_lands_in_center_bin():
+    """One frustum feature at ego (0.1, 0.1) writes cell (100, 100); a far point is dropped.
+
+    features is (B, N, C, D, H, W) = (1, 1, 1, 1, 1, 1). points is
+    (1, 1, 1, 1, 1, 3). The splat sums into (1, 1, 200, 200). A point at
+    x = 1000 m is outside ±50 m, so the canvas stays zero.
+    """
     features = torch.zeros(1, 1, 1, 1, 1, 1)
     features[0, 0, 0, 0, 0, 0] = 1.0
     points = torch.zeros(1, 1, 1, 1, 1, 3)
@@ -31,6 +41,11 @@ def test_splat_known_point_lands_in_center_bin():
 
 
 def test_dummy_cpu_forward_logits_are_2_by_200_by_200():
+    """A tiny LSS forward on CPU emits finite (2, 2, 200, 200) logits and a head gradient.
+
+    Images are (B, 6, 3, H, W) = (2, 6, 3, 32, 64). Intrinsics and extrinsics
+    are omitted, so the model uses the built-in pinhole and surround poses.
+    """
     torch.manual_seed(0)
     model = LiftSplatShoot(
         x_bound=BOUNDS,
@@ -50,6 +65,11 @@ def test_dummy_cpu_forward_logits_are_2_by_200_by_200():
 
 
 def test_debug_config_forward_matches_grid():
+    """build_model on debug.yaml emits (1, 2, 200, 200) finite logits at the config image size.
+
+    The debug image size is read from the YAML so a later resolution change
+    still has to match the 200×200 label grid.
+    """
     torch.manual_seed(0)
     cfg = load_config(ROOT / "configs" / "debug.yaml")
     model = build_model(cfg)

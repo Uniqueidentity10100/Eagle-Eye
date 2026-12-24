@@ -1,4 +1,10 @@
-"""Resume restores the full training state, and the launcher only submits."""
+"""Resume restores the full training state, and the launcher only submits.
+
+Locks four interview-log facts: SIGTERM saves after the iteration counters
+and exits 2; resume ignores progress.json and reads last.pt; RNG restore
+accepts non-CPU-ByteTensor stand-ins after a CUDA map_location load; the
+launcher only submits jobs.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +27,17 @@ BOUNDS = (-50.0, 50.0, 0.5)
 
 
 def _same(left, right, path="state"):
+    """Assert two nested checkpoint values are equal, including tensors and arrays.
+
+    Float tensors use assert_close. Integer and byte tensors use equal.
+    Dicts, lists, tuples, and ndarrays recurse. The path string names the
+    field in the assertion message.
+
+    Args:
+        left: Value from the uninterrupted or earlier checkpoint.
+        right: Value from the resumed checkpoint.
+        path: Dotted field name used in assertion messages.
+    """
     if torch.is_tensor(left) or torch.is_tensor(right):
         assert torch.is_tensor(left) and torch.is_tensor(right), path
         if torch.is_floating_point(left):
@@ -45,6 +62,12 @@ def _same(left, right, path="state"):
 
 
 def _train(directory: Path, extra: list[str]) -> None:
+    """Run dummy Phase 2 debug training into directory.
+
+    Args:
+        directory: CHECKPOINT_DIR for this process.
+        extra: Extra train.py flags, such as --steps and --no-resume.
+    """
     env = os.environ.copy()
     env["CHECKPOINT_DIR"] = str(directory)
     env["PYTHONUNBUFFERED"] = "1"
@@ -56,6 +79,14 @@ def _train(directory: Path, extra: list[str]) -> None:
 
 
 def _load(directory: Path) -> dict:
+    """Load last.pt onto CPU, with a fallback for older torch.load signatures.
+
+    Args:
+        directory: Checkpoint directory containing last.pt.
+
+    Returns:
+        The checkpoint dict: model, optimizer, scaler, step, rng, and schedule.
+    """
     try:
         return torch.load(directory / "last.pt", map_location="cpu", weights_only=False)
     except TypeError:
@@ -63,6 +94,12 @@ def _load(directory: Path) -> dict:
 
 
 def test_rng_capture_roundtrip():
+    """Capturing RNG, drawing, then restoring yields the same later draw.
+
+    A resumed run must continue the same random stream. The test seeds,
+    consumes three values, saves, draws four expected values, reseeds away,
+    restores, and checks the next four draws.
+    """
     torch.manual_seed(0)
     torch.randn(3)
     saved = capture_rng_state()
@@ -76,19 +113,39 @@ class _MappedRngTensor:
     """Stand-in for an RNG tensor that torch.load moved off a CPU ByteTensor.
 
     restore_rng_state has to call .cpu() and then cast to uint8. Passing this
-    object straight to torch.set_rng_state is the old failure.
+    object straight to torch.set_rng_state is the old failure. RNG restore
+    accepts these non-CPU-ByteTensor stand-ins.
     """
 
     def __init__(self, tensor: torch.Tensor):
+        """Store a detached int16 CPU copy of the real RNG ByteTensor.
+
+        Args:
+            tensor: CPU ByteTensor from capture_rng_state, shape (N,).
+        """
         self._tensor = tensor.detach().to(dtype=torch.int16).cpu()
         self.cpu_calls = 0
 
     def cpu(self) -> torch.Tensor:
+        """Return the stored tensor on CPU and count the call.
+
+        restore_rng_state must call this once per RNG tensor. The returned
+        dtype is still int16, so the restore path also has to cast to uint8.
+
+        Returns:
+            CPU tensor of shape matching the original RNG state.
+        """
         self.cpu_calls += 1
         return self._tensor.cpu()
 
 
 def test_restore_rng_state_accepts_non_byte_tensors():
+    """RNG restore accepts non-CPU-ByteTensor stand-ins and still matches the next draw.
+
+    torch.load(map_location=cuda) moves the CPU ByteTensor. The stand-in is
+    int16 and is not a ByteTensor. restore_rng_state must call .cpu() once
+    on the torch state and on each CUDA state, then continue the stream.
+    """
     torch.manual_seed(0)
     torch.randn(3)
     saved = capture_rng_state()
@@ -110,7 +167,11 @@ def test_interrupted_run_matches_uninterrupted(tmp_path):
 
     The second process asks for a different `--steps` count. The cosine horizon
     has to come from the checkpoint, not from that new count, or the weights
-    diverge. SIGTERM uses this same checkpoint writer and exits 2.
+    diverge. SIGTERM uses this same checkpoint writer, saves after the
+    iteration counters, and exits 2.
+
+    Args:
+        tmp_path: Parent of the full and split checkpoint directories.
     """
     full = tmp_path / "full"
     split = tmp_path / "split"
@@ -136,7 +197,16 @@ def test_interrupted_run_matches_uninterrupted(tmp_path):
 
 
 def test_progress_json_ahead_of_last_pt_does_not_change_resume(tmp_path):
-    """progress.json is status only. Resume step, epoch, batch, optimizer, and RNG come from last.pt."""
+    """progress.json is status only. Resume step, epoch, batch, optimizer, and RNG come from last.pt.
+
+    After a 2-step run, progress.json is rewritten with step 99. The next
+    process must log that progress.json is not a checkpoint, resume at
+    step=2, and finish at step 3. Optimizer slot steps must equal the
+    checkpoint step.
+
+    Args:
+        tmp_path: Checkpoint directory for the dummy run.
+    """
     _train(tmp_path, ["--steps", "2", "--max-steps", "2", "--no-resume"])
     saved = _load(tmp_path)
     assert saved["step"] == 2
@@ -187,6 +257,16 @@ def test_progress_json_ahead_of_last_pt_does_not_change_resume(tmp_path):
 
 
 def test_sigterm_saves_and_exits_2(tmp_path):
+    """SIGTERM saves after the iteration counters and exits 2.
+
+    The handler only sets a flag. The save runs after the current step's
+    counters update, so last.pt step matches optimizer state and
+    progress.json. DONE and STOP are not written: exit 2 is a walltime-like
+    resume, not a failed run. A later process continues at step+1.
+
+    Args:
+        tmp_path: Checkpoint directory for the signalled dummy run.
+    """
     env = os.environ.copy()
     env["CHECKPOINT_DIR"] = str(tmp_path)
     env["PYTHONUNBUFFERED"] = "1"
@@ -250,6 +330,11 @@ def test_sigterm_saves_and_exits_2(tmp_path):
 
 
 def test_shards_cover_every_index_once():
+    """Sixteen shards partition 100 indices with no overlap, and a past-the-end shard raises.
+
+    belongs_to_shard uses index modulo shard count so a cache array writes
+    each sample once. shard_index 16 of 16 is out of range.
+    """
     count = 100
     shards = 16
     seen = []
@@ -265,6 +350,14 @@ def test_shards_cover_every_index_once():
 
 
 def test_manifest_status_requires_a_matching_spec(tmp_path):
+    """manifest_status returns 2 with no file, 0 when complete and matching, 1 on spec mismatch.
+
+    The launcher uses these codes: 2 submits the cache array, 0 skips it, 1
+    refuses to launch. A min_visibility change is a mismatch.
+
+    Args:
+        tmp_path: Empty cache root that later receives a written manifest.
+    """
     train = label_spec("v1.0-trainval", "train", BOUNDS, BOUNDS, ("vehicle.car",), 2)
     val = label_spec("v1.0-trainval", "val", BOUNDS, BOUNDS, ("vehicle.car",), 2)
     specs = {"train": train, "val": val}
@@ -294,6 +387,14 @@ def test_manifest_status_requires_a_matching_spec(tmp_path):
 
 
 def test_unreachable_wandb_api_sets_offline(monkeypatch):
+    """An unreachable wandb API sets WANDB_MODE=offline unless the mode is already explicit.
+
+    GPU nodes often cannot reach api.wandb.ai. An explicit disabled mode is
+    left alone.
+
+    Args:
+        monkeypatch: pytest fixture that edits os.environ for this test.
+    """
     monkeypatch.delenv("WANDB_MODE", raising=False)
     from utils.wandb_net import OFFLINE_MESSAGE, apply_wandb_mode
 
@@ -306,6 +407,11 @@ def test_unreachable_wandb_api_sets_offline(monkeypatch):
 
 
 def test_reachable_wandb_api_leaves_the_mode_unset(monkeypatch):
+    """A reachable wandb API leaves WANDB_MODE unset so wandb uses its default online mode.
+
+    Args:
+        monkeypatch: pytest fixture that clears WANDB_MODE.
+    """
     monkeypatch.delenv("WANDB_MODE", raising=False)
     from utils.wandb_net import apply_wandb_mode
 
@@ -314,6 +420,14 @@ def test_reachable_wandb_api_leaves_the_mode_unset(monkeypatch):
 
 
 def test_archive_copies_small_checkpoints_and_warns_on_the_rest(tmp_path):
+    """archive_run copies small last.pt and warns when best.pt is over the byte limit.
+
+    Scratch is purged, so collect copies the run home. A missing checkpoint
+    is also a warning, not a hard failure.
+
+    Args:
+        tmp_path: Source run dir, config, eval JSON, and destination root.
+    """
     from tools.archive_phase2 import archive_run
 
     source = tmp_path / "run"
@@ -342,6 +456,12 @@ def test_archive_copies_small_checkpoints_and_warns_on_the_rest(tmp_path):
 
 
 def test_status_flags_nan_and_a_stalled_chunk():
+    """run_flags reports a NaN loss and a chunk whose step did not advance after the job ended.
+
+    A job that is still running is not flagged for a stalled step. A finished
+    run is not flagged either. progress here is the status dict, not the
+    resume source.
+    """
     progress = {"step": 10, "loss": 0.4}
     chunk = {"step": 4, "slurm_job_id": "9"}
     assert run_flags(progress, chunk, job_running=False, done=False) == []
@@ -353,6 +473,14 @@ def test_status_flags_nan_and_a_stalled_chunk():
 
 
 def test_launcher_and_status_scripts_parse():
+    """The Phase 2 launcher only submits, and the train sbatch treats walltime as resume.
+
+    run_phase2_full.sh must call sbatch and must not call train.py or eval.py.
+    PHASE2_EXTERNAL_CHAIN=1 tells the train job not to start its own chain.
+    The train sbatch writes STOP on a real failure, chains with afterany,
+    exits 2 on SIGTERM, treats 143/137 as walltime-like, and does not write
+    STOP for those. bash -n checks that the listed scripts parse.
+    """
     launcher = (ROOT / "scripts" / "run_phase2_full.sh").read_text()
     assert "sbatch" in launcher
     assert "train.py" not in launcher

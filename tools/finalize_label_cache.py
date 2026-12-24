@@ -2,7 +2,9 @@
 
 Run this on a compute node. It lists tokens and checks that each npz
 exists. It does not rasterize. The manifest is written only when both
-splits are complete and the meta.json spec matches the config.
+splits are complete and the meta.json spec matches the config. Mini and
+trainval caches live under different version directories, so a complete
+mini cache cannot finalize a trainval run.
 """
 
 from __future__ import annotations
@@ -24,6 +26,16 @@ log = logging.getLogger("finalize-cache")
 
 
 def main() -> None:
+    """Verify train and val caches, then write a complete manifest.
+
+    For each split the meta.json spec must equal the config's label_spec.
+    Every dataset token must have an npz. The dataset is built so the token
+    list matches training, including the versioned cache path.
+
+    Raises:
+        SystemExit: If meta.json disagrees with the config, or any npz is
+            missing. The first five missing tokens are printed.
+    """
     parser = argparse.ArgumentParser(description="Finalize the Phase 2 BEV label cache")
     parser.add_argument("--config", default="configs/phase2_front.yaml")
     args = parser.parse_args()

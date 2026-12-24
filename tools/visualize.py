@@ -2,7 +2,8 @@
 
 Images are the resized training tensors, not the raw 1600x900 frames. The BEV
 PNG is flipped so ego forward is up and ego left is image left. Red is
-vehicle, green is drivable, yellow is both.
+vehicle, green is drivable, yellow is both. The stored target is not flipped:
+row still increases with ego forward and column with ego left.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import matplotlib
 
-matplotlib.use("Agg")
+matplotlib.use("Agg")  # Write PNGs on a compute node with no display.
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -27,6 +28,12 @@ from utils.config import load_config
 
 
 def main() -> None:
+    """Save cameras.png and bev_target.png for one dataset index.
+
+    The contact sheet is the resized CHW tensors in camera order. bev_color
+    applies the display flip so the PNG matches the camera photo. Requires
+    nuScenes metadata and map expansion under the chosen root.
+    """
     parser = argparse.ArgumentParser(description="Save a camera contact sheet and a BEV target PNG")
     parser.add_argument("--config", default="configs/default.yaml")
     parser.add_argument("--root", default=None, help="nuScenes dataroot. Overrides the config and NUSCENES_ROOT")

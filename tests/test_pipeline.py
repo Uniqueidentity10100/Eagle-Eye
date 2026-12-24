@@ -1,4 +1,9 @@
-"""Pipeline guards found on the Explorer Phase 2 run."""
+"""Pipeline guards found on the Explorer Phase 2 run.
+
+Locks save_every, camera-only layout reporting, ImageNet hash checks, the
+absolute LSS Python, and eval release that cancels spare chunks after DONE.
+The login-node weight check is bash-only.
+"""
 
 from __future__ import annotations
 
@@ -17,11 +22,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _write_exec(path: Path, body: str) -> None:
+    """Write a stub executable for SLURM or Python stand-ins.
+
+    Args:
+        path: Destination path.
+        body: Script text, including the shebang.
+    """
     path.write_text(body)
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
 def test_full_trainval_save_every_is_1000_and_overfit_is_unchanged():
+    """Trainval IPM and view save every 1000 steps; overfit cadences stay as recorded.
+
+    The full runs last about two hours, so a 1000-step checkpoint is the
+    resume grain. Overfit IPM saves every 20 steps and overfit view every 100.
+    """
     front = load_config(ROOT / "configs" / "phase2_front.yaml")
     view = load_config(ROOT / "configs" / "phase2_view.yaml")
     overfit = load_config(ROOT / "configs" / "phase2_overfit.yaml")
@@ -33,6 +49,15 @@ def test_full_trainval_save_every_is_1000_and_overfit_is_unchanged():
 
 
 def test_layout_reports_lidar_as_optional_camera_only(tmp_path):
+    """Missing LiDAR folders print optional (camera-only); missing cameras print MISSING.
+
+    This project is camera-only, so samples/LIDAR_TOP and sweeps/LIDAR_TOP
+    are in OPTIONAL_CAMERA_ONLY. check_layout.py must not label those MISSING.
+    CAM_FRONT is still required for the camera pipeline.
+
+    Args:
+        tmp_path: Empty dataroot.
+    """
     rows = {label: present for label, _path, present in layout_rows(tmp_path, "v1.0-mini")}
     assert "samples/LIDAR_TOP" in OPTIONAL_CAMERA_ONLY
     assert "sweeps/LIDAR_TOP" in OPTIONAL_CAMERA_ONLY
@@ -54,6 +79,16 @@ def test_layout_reports_lidar_as_optional_camera_only(tmp_path):
 
 
 def test_cache_weights_verifies_filename_hash_prefix(tmp_path):
+    """A weight file is accepted only when SHA-256 starts with the filename hash.
+
+    torchvision names ImageNet files with that prefix. A matching fixture
+    passes; the same bytes under a wrong prefix raise. --check on an empty
+    TORCH_HOME exits 1 and prints the CPU-node cache command. The login-node
+    launcher still uses the bash-only weight check, not this Python tool.
+
+    Args:
+        tmp_path: Holds fixture weight files and an empty torch home.
+    """
     payload = b"eagle-eye-weight-fixture"
     digest = hashlib.sha256(payload).hexdigest()
     good = tmp_path / f"resnet18-{digest[:8]}.pth"
@@ -94,6 +129,15 @@ def test_cache_weights_verifies_filename_hash_prefix(tmp_path):
 
 
 def test_use_lss_python_fails_when_sys_prefix_is_not_the_env(tmp_path):
+    """Sourcing use_lss_python.sh fails if the interpreter's sys.prefix is not the LSS env.
+
+    A job once inherited the launch shell's Python. The helper pins the
+    absolute env interpreter, sets PYTHONNOUSERSITE, and refuses a mismatched
+    sys.prefix.
+
+    Args:
+        tmp_path: Fake env whose python reports a foreign sys.prefix.
+    """
     env_dir = tmp_path / "lss"
     (env_dir / "bin").mkdir(parents=True)
     fake = env_dir / "bin" / "python"
@@ -123,6 +167,11 @@ def test_use_lss_python_fails_when_sys_prefix_is_not_the_env(tmp_path):
 
 
 def test_use_lss_python_accepts_matching_prefix(tmp_path):
+    """A matching sys.prefix exports LSS_PYTHON and PYTHONNOUSERSITE=1.
+
+    Args:
+        tmp_path: Fake env whose python reports that same prefix.
+    """
     env_dir = tmp_path / "lss"
     (env_dir / "bin").mkdir(parents=True)
     fake = env_dir / "bin" / "python"
@@ -152,6 +201,13 @@ def test_use_lss_python_accepts_matching_prefix(tmp_path):
 
 
 def _jobs_file(path: Path, ipm_dir: Path, view_dir: Path) -> None:
+    """Write a Phase 2 jobs file with three IPM chunks, three view chunks, and two eval ids.
+
+    Args:
+        path: Destination jobs file.
+        ipm_dir: IPM checkpoint directory recorded as IPM_DIR.
+        view_dir: View checkpoint directory recorded as VIEW_DIR.
+    """
     path.write_text(
         "\n".join(
             [
@@ -168,6 +224,13 @@ def _jobs_file(path: Path, ipm_dir: Path, view_dir: Path) -> None:
 
 
 def _stub_slurm(bin_dir: Path, log: Path, scontrol_ok: bool = True) -> None:
+    """Install stub scontrol and scancel that append their argv to a log.
+
+    Args:
+        bin_dir: Directory created and prepended to PATH.
+        log: File that receives one line per stub call.
+        scontrol_ok: If False, scontrol exits 1 so eval retarget fails.
+    """
     bin_dir.mkdir()
     status = "0" if scontrol_ok else "1"
     _write_exec(
@@ -185,6 +248,15 @@ def _stub_slurm(bin_dir: Path, log: Path, scontrol_ok: bool = True) -> None:
 
 
 def test_done_chunk_retargets_eval_and_cancels_spare_chunks(tmp_path):
+    """The IPM chunk that writes DONE retargets eval and cancels only IPM spare chunks.
+
+    Eval release cancels spare chunks so eval does not wait on empty walltime
+    slots. Chunk 101 finishing must point EVAL_IPM_JOB 301 at afterok:101 and
+    scancel 102 and 103. View jobs 201 and eval 302 must be left alone.
+
+    Args:
+        tmp_path: Fake IPM/view dirs, jobs file, and stub SLURM bin.
+    """
     ipm = tmp_path / "ipm"
     view = tmp_path / "view"
     ipm.mkdir()
@@ -215,6 +287,14 @@ def test_done_chunk_retargets_eval_and_cancels_spare_chunks(tmp_path):
 
 
 def test_stop_does_not_release_eval(tmp_path):
+    """STOP blocks eval release even when DONE is also present.
+
+    A real failure writes STOP. Eval must not start, and spare chunks must
+    not be cancelled by this script.
+
+    Args:
+        tmp_path: Fake run dirs with both DONE and STOP.
+    """
     ipm = tmp_path / "ipm"
     view = tmp_path / "view"
     ipm.mkdir()
@@ -242,6 +322,14 @@ def test_stop_does_not_release_eval(tmp_path):
 
 
 def test_failed_eval_retarget_leaves_spare_chunks(tmp_path):
+    """If scontrol cannot retarget eval, spare chunks stay so the original afterok can fire.
+
+    Cancelling spares after a failed retarget would leave eval with no
+    remaining dependency.
+
+    Args:
+        tmp_path: Fake run dirs and a stub scontrol that exits 1.
+    """
     ipm = tmp_path / "ipm"
     view = tmp_path / "view"
     ipm.mkdir()
@@ -269,6 +357,13 @@ def test_failed_eval_retarget_leaves_spare_chunks(tmp_path):
 
 
 def test_sbatch_scripts_use_absolute_python_and_drop_mail_placeholder():
+    """SLURM scripts source the absolute LSS Python and do not contain the mail placeholder.
+
+    Jobs call the env interpreter with PYTHONNOUSERSITE=1. A bare ``python``
+    line would inherit the launch shell. The Phase 2 train sbatch calls
+    phase2_release_eval.sh. The launcher uses the bash-only weight check
+    before submit. bash -n checks that the scripts parse.
+    """
     scripts = [
         "scripts/train_phase2.sbatch",
         "scripts/eval_phase2.sbatch",

@@ -1,4 +1,9 @@
-"""Print which nuScenes pieces are on disk. Exit 1 when required metadata is missing."""
+"""Print which nuScenes pieces are on disk. Exit 1 when required metadata is missing.
+
+Camera folders and map expansion are reported as PRESENT or MISSING. LiDAR
+folders are optional for this camera-only project. The process exits non-zero
+only when the requested split's required JSON tables are absent.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +20,11 @@ from data.layout import OPTIONAL_CAMERA_ONLY, layout_rows, missing_metadata
 
 
 def default_root() -> str:
+    """Dataroot from NUSCENES_ROOT, else /scratch/$USER/nuscenes.
+
+    Returns:
+        Path string. Does not check that the directory exists.
+    """
     override = os.environ.get("NUSCENES_ROOT")
     if override:
         return override
@@ -23,6 +33,12 @@ def default_root() -> str:
 
 
 def main() -> int:
+    """Print PRESENT/MISSING rows for one dataroot and version.
+
+    Returns:
+        1 if any required metadata table is missing, else 0. Missing camera
+        folders do not change the exit code.
+    """
     parser = argparse.ArgumentParser(description="Check a nuScenes dataroot layout")
     parser.add_argument("--root", default=default_root())
     parser.add_argument("--version", default="v1.0-mini")

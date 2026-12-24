@@ -6,7 +6,8 @@ borders, from the near ground hit out to the edge of the grid. The rectangle
 at the origin is a schematic ego vehicle (4 m long, 1.8 m wide), not a
 calibrated body mesh. If the wedge opens backward, or a vehicle on the left
 of the photo sits on the right of the map, the extrinsic or the BEV axis is
-wrong. The npz itself is not flipped; only this drawing is.
+wrong. The npz itself is not flipped; only this drawing is. Stored row
+increases with ego forward and column with ego left.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import matplotlib
 
-matplotlib.use("Agg")
+matplotlib.use("Agg")  # Write PNGs on a compute node with no display.
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
@@ -33,6 +34,15 @@ from utils.visibility import ground_border
 
 
 def main() -> None:
+    """Write alignment.png: CAM_FRONT beside the flipped BEV target.
+
+    Requires a CAM_FRONT-only config. Ground borders are sampled on the left
+    and right image columns and mapped with ego_xy_to_display so they sit on
+    the same flipped canvas as bev_color.
+
+    Raises:
+        ValueError: If the dataset cameras are not exactly CAM_FRONT.
+    """
     parser = argparse.ArgumentParser(description="Check front-camera / BEV alignment on one keyframe")
     parser.add_argument("--config", default="configs/phase2_overfit.yaml")
     parser.add_argument("--root", default=None)
