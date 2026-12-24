@@ -1,4 +1,22 @@
 #!/bin/bash
+# Purpose: submit the Phase 2 trainval chain from an Explorer login node.
+# Checks files and calls sbatch. Does not train, cache labels, or import
+# nuScenes on this node.
+#
+# Inputs / env:
+#   NUSCENES_ROOT, CONDA_PREFIX_LSS, TORCH_HOME, LSS_MAIL_USER
+#   LSS_RESULTS_DIR, LSS_CHECKPOINT_COPY_MAX_BYTES (printed for the collect job)
+#   Requires both Phase 2 configs, v1.0-trainval metadata, map expansion,
+#   CAM_FRONT, the lss env, sbatch, and cached ImageNet weights
+#
+# Outputs: job ids on stdout and in outputs/slurm/phase2-jobs.txt
+#
+# Chain:
+#   cache array (short) -> finalize afterok -> IPM and view training in
+#   parallel (3 x 8 h gpu chunks, later chunks afterany) -> eval afterok
+#   the last chunk (DONE retargets eval and cancels spares) -> collect
+#   afterok both evals.
+#
 # Submit the Phase 2 trainval chain from an Explorer login node.
 #
 #   bash scripts/run_phase2_full.sh
@@ -19,6 +37,8 @@
 # and cancels the spare chunks, so eval does not wait for empty walltime
 # slots. A walltime exits 2, does not write STOP, and the next afterany
 # chunk resumes from last.pt.
+# Cancel and hard-kill exits 130/137/143 are also treated as resume by
+# train_phase2.sbatch; they do not write STOP.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -107,6 +127,7 @@ fi
 
 mkdir -p outputs/slurm
 
+# STOP blocks relaunch until the operator removes it.
 for dir in "${IPM_DIR}" "${VIEW_DIR}"; do
   if [[ -f "${dir}/STOP" ]]; then
     echo "Found ${dir}/STOP from a failed job. The chain will not resume until you remove it:" >&2
@@ -124,11 +145,14 @@ fi
 export NUSCENES_ROOT
 export PYTHONNOUSERSITE=1
 export TORCH_HOME
+# Bash-only weight preflight. Login node must not start Python for this check.
 if ! bash scripts/check_pretrained_weights.sh "${IPM_CONFIG}" "${VIEW_CONFIG}"; then
   echo "No jobs were submitted." >&2
   exit 1
 fi
 
+# check_label_cache.py reads one JSON manifest. 0 = complete, 2 = submit
+# the cache array, 1 = manifest disagrees with this config.
 set +e
 "${PYTHON}" tools/check_label_cache.py --config "${IPM_CONFIG}"
 cache_rc=$?
@@ -141,6 +165,7 @@ elif [[ "${cache_rc}" -eq 2 ]]; then
   echo "Label cache is not complete. Submitting the cache array."
   CACHE_JOB="$(sbatch --parsable --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",NUM_SHARDS=16 scripts/cache_phase2.sbatch)"
   CACHE_JOB="${CACHE_JOB%%;*}"
+  # afterok the array: finalize runs only if every shard exits 0.
   FINALIZE_JOB="$(sbatch --parsable --dependency=afterok:"${CACHE_JOB}" --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}" scripts/finalize_phase2_cache.sbatch)"
   FINALIZE_JOB="${FINALIZE_JOB%%;*}"
 else
@@ -158,12 +183,15 @@ submit_chain() {
   prev=""
   for ((i = 1; i <= CHUNKS; i++)); do
     if [[ "${i}" -eq 1 && -n "${first_dep}" ]]; then
+      # First chunk waits afterok finalize when the cache was submitted.
       id="$(sbatch --parsable --dependency="${first_dep}" \
         --job-name="${job_name}" \
         --mail-user="${MAIL_USER}" \
         --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE2_EXTERNAL_CHAIN=1,LSS_CONFIG="${config}",CHECKPOINT_DIR="${ckpt}" \
         scripts/train_phase2.sbatch)"
     elif [[ "${i}" -gt 1 ]]; then
+      # afterany: a walltime or cancel still starts the next chunk, which
+      # resumes from last.pt. STOP makes that next chunk exit without training.
       id="$(sbatch --parsable --dependency=afterany:"${prev}" \
         --job-name="${job_name}" \
         --mail-user="${MAIL_USER}" \
@@ -263,8 +291,11 @@ submit_eval() {
   printf '%s\n' "${id%%;*}"
 }
 
+# Fallback afterok the last spare. DONE retargets eval onto the finishing
+# chunk. If training was skipped because DONE already exists, eval has no dep.
 EVAL_IPM="$(submit_eval lss-eval-ipm "${IPM_CONFIG}" "${IPM_DIR}" "${IPM_EVAL_DEP}")"
 EVAL_VIEW="$(submit_eval lss-eval-view "${VIEW_CONFIG}" "${VIEW_DIR}" "${VIEW_EVAL_DEP}")"
+# Collect waits afterok both evals. A failed eval leaves collect pending.
 COLLECT_JOB="$(sbatch --parsable \
   --dependency=afterok:"${EVAL_IPM}":"${EVAL_VIEW}" \
   --job-name=lss-collect \

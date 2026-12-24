@@ -1,4 +1,16 @@
 #!/bin/bash
+# Purpose: submit the Phase 3 four-sample overfit from an Explorer login node.
+#
+# Inputs / env:
+#   NUSCENES_ROOT, TORCH_HOME, LSS_MAIL_USER
+#   Requires configs/phase3_overfit.yaml, v1.0-mini metadata, sbatch, and
+#   cached ImageNet weights
+#
+# Outputs: one gpu-short job id. Logs: outputs/slurm/lss-phase3-overfit-<id>.out
+#
+# Chain: login-node launcher only. The job itself is scripts/overfit_phase3.sbatch.
+# Mini labels live under lss-bev-cache/v1.0-mini, not the trainval cache.
+#
 # Submit the Phase 3 four-sample overfit from an Explorer login node.
 #
 #   bash scripts/run_phase3_overfit.sh
@@ -36,6 +48,7 @@ fi
 
 mkdir -p outputs/slurm
 export TORCH_HOME
+# Bash-only: login node must not start Python for the weight check.
 if ! bash scripts/check_pretrained_weights.sh "${CONFIG}"; then
   echo "No jobs were submitted." >&2
   exit 1

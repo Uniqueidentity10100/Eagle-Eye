@@ -2,72 +2,118 @@
 # Same 200x200 grid and the same vehicle/drivable labels as every later phase.
 # Switch model.kind to view_transform, or use configs/phase2_view.yaml.
 # data.root expands ${USER}. Override with NUSCENES_ROOT and CHECKPOINT_DIR.
+# Submitted by scripts/run_phase2_full.sh as the IPM run.
+# Seed 42, recorded on the Phase 2 result rows.
 seed: 42
+# Run identity written into the results row.
 run:
+  # Results-row name for this run.
   name: phase2-ipm-resnet18
+# Dataset location, cameras, and image size.
 data:
+  # nuScenes dataroot. NUSCENES_ROOT overrides this path.
   root: /scratch/${USER}/nuscenes
+  # Full trainval. 28130 train keyframes, 6019 val.
   version: v1.0-trainval
+  # Camera list. LSS needs all six; IPM and the view transformer use CAM_FRONT only.
   cameras:
     - CAM_FRONT
   image_size: [224, 480]  # height, width; divisible by the stride-8 encoder
   # Six workers on the 8 CPUs of the training job. The main process keeps two.
   num_workers: 6
+# Channel 0 vehicle, channel 1 drivable. Any other list is rejected.
 classes:
   - vehicle
   - drivable
+# Label cache and the vehicle filter.
 labels:
   # Precompute with tools/precompute_labels.py. Training reads the npz files.
   cache_dir: /scratch/${USER}/lss-bev-cache
   # Visibility levels are 1..4. 2 keeps boxes that are at least 40% visible.
   min_visibility: 2
+  # Vehicle prefixes kept in channel 0. Bikes are excluded.
   categories:
     - vehicle.car
     - vehicle.truck
     - vehicle.bus
     - vehicle.trailer
     - vehicle.construction
+# Ego BEV grid and LSS depth range, in meters.
 bev:
+  # Ego forward [min, max, step]. +/-50 m at 0.5 m is 200 rows.
   x_bound: [-50.0, 50.0, 0.5]
+  # Ego left [min, max, step]. Column grows with +y.
   y_bound: [-50.0, 50.0, 0.5]
+  # Shared with LSS. IPM samples the ground plane; it does not use depth bins.
   d_bound: [1.0, 45.0, 1.0]
+# Which network to build.
 model:
+  # lss, ipm, or view_transform.
   kind: ipm
   # backward: each BEV cell samples the image. forward: the ray splat.
   ipm: backward
+  # tiny, resnet18, or efficientnet_b0.
   backbone: resnet18
+  # ImageNet weights. Must already be in TORCH_HOME; GPU nodes have no internet.
   pretrained: true
+  # 1x1 projection width after the stride-8 encoder, and decoder width.
   channels: 64
+# Train-split image augmentation. Val does not use it.
 augment:
+  # Train split only. Color jitter leaves the intrinsic; crop updates it.
   enabled: true
+  # Half-width of a uniform scale around 1 for brightness, contrast, saturation.
   brightness: 0.2
+  # Half-width of the contrast factor around 1.
   contrast: 0.2
+  # Half-width of the saturation factor around 1.
   saturation: 0.2
+  # Random crop scale in (0, 1], then resize back to image_size.
   crop_scale: [0.85, 1.0]
+# Optimizer, schedule, loss, and checkpoint cadence.
 train:
   # One H200. Batch 16 fills the GPU without crowding the 64G host allocation.
   # Base rate 2e-4 is not scaled with the batch: backbone batch-norm is frozen.
   # 500 warmup steps, then cosine decay to min_lr over train.steps.
   batch_size: 16
+  # Peak learning rate after warmup.
   lr: 0.0002
+  # Cosine floor at the end of the schedule.
   min_lr: 0.000001
+  # AdamW weight decay.
   weight_decay: 0.01
   # 28130 train keyframes / 16 = 1759 steps per epoch. 20 epochs = 35180 steps.
   # The chain stops at `steps`, or when the epoch loop ends if the split is shorter.
   steps: 35180
+  # Epoch cap. Full runs also stop at train.steps.
   epochs: 20
+  # Linear warmup length before the cosine decay.
   warmup_steps: 500
+  # CUDA autocast. Ignored on CPU.
   amp: true
+  # Autocast dtype. bf16 does not use a GradScaler.
   amp_dtype: bf16
+  # Maximum gradient norm.
   grad_clip: 1.0
+  # BCE multiplier on positive vehicle cells.
   pos_weight_vehicle: 5.0
+  # Scale on the mean vehicle loss.
   vehicle_loss_weight: 1.0
+  # Scale on the mean drivable loss.
   drivable_loss_weight: 1.0
+  # Focal reweighting. Configs leave this off.
   focal: false
+  # Focal exponent, used only when focal is true.
   focal_gamma: 2.0
+  # last.pt every 1000 steps. A hard kill redoes at most that many steps.
   save_every: 1000
+  # wandb prediction panel every 200 steps.
   log_images_every: 200
+  # Directory for last.pt, progress.json, DONE, and STOP.
   checkpoint_dir: /scratch/${USER}/lss-phase2-ipm
+# Experiment logging.
 wandb:
+  # Turn this block on. For wandb, also falls back to offline if the API is unreachable.
   enabled: true
+  # wandb project name.
   project: lss-nuscenes

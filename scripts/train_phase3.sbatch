@@ -11,6 +11,23 @@
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
 
+# Purpose: one Phase 3 six-camera training chunk. Default partition is gpu
+# with an 8 hour wall; the debug launcher overrides partition and time to
+# gpu-short / 02:00:00.
+#
+# Inputs / env:
+#   SLURM_JOB_ID, SLURM_JOB_NAME, SLURM_SUBMIT_DIR
+#   NUSCENES_ROOT, TORCH_HOME, CHECKPOINT_DIR, LSS_CONFIG
+#   PHASE3_EXTERNAL_CHAIN=1 when the launcher already queued spare chunks
+#   PHASE3_JOBS_FILE (default outputs/slurm/phase3-jobs.txt)
+#   WANDB_MODE, LSS_MAIL_USER, CONDA_PREFIX_LSS
+#
+# Outputs: last.pt, progress.json, optional DONE or STOP under CHECKPOINT_DIR
+#
+# Chain: scripts/run_phase3_full.sh and scripts/run_phase3_debug.sh submit
+# three chunks. Later chunks are afterany the previous one. A direct sbatch
+# of this file still chains its own successor.
+#
 # Phase 3 six-camera training. One H200, 8 hour chunks.
 # scripts/run_phase3_full.sh and scripts/run_phase3_debug.sh submit a fixed
 # chain and set PHASE3_EXTERNAL_CHAIN=1, so this file does not submit a
@@ -33,6 +50,7 @@ cd "${SLURM_SUBMIT_DIR}"
 module purge
 module load anaconda3/2024.06
 module load cuda/12.1.1
+# Absolute lss interpreter, PYTHONNOUSERSITE=1, and a sys.prefix check.
 # shellcheck disable=SC1091
 source scripts/use_lss_python.sh
 
@@ -44,6 +62,8 @@ JOBS_FILE="${PHASE3_JOBS_FILE:-outputs/slurm/phase3-jobs.txt}"
 MAIL_USER="${LSS_MAIL_USER:-${USER}@northeastern.edu}"
 mkdir -p "${CHECKPOINT_DIR}" "${TORCH_HOME}" outputs/slurm
 
+# GPU nodes often cannot reach api.wandb.ai. Offline runs land under
+# CHECKPOINT_DIR/wandb. Upload from the login node with sync_wandb.sh.
 export WANDB_DIR="${CHECKPOINT_DIR}"
 if [[ "${WANDB_MODE:-}" != "offline" && "${WANDB_MODE:-}" != "disabled" && "${WANDB_MODE:-}" != "dryrun" ]]; then
   if "${LSS_PYTHON}" -c 'import socket; socket.create_connection(("api.wandb.ai", 443), 5)'; then
@@ -55,6 +75,8 @@ if [[ "${WANDB_MODE:-}" != "offline" && "${WANDB_MODE:-}" != "disabled" && "${WA
   fi
 fi
 
+# On a real failure, cancel chunks queued after this job. A walltime or
+# cancel (exit 2 / 130 / 137 / 143) does not call this; those chunks resume.
 cancel_later_chunks() {
   if [[ ! -f "${JOBS_FILE}" ]]; then
     return 0
@@ -83,12 +105,14 @@ release_eval() {
   bash scripts/phase2_release_eval.sh "${JOBS_FILE}" "${CHECKPOINT_DIR}" "${SLURM_JOB_ID}"
 }
 
+# STOP: do not train. Cancel later chunks. Eval is not released.
 if [[ -f "${CHECKPOINT_DIR}/STOP" ]]; then
   echo "Found ${CHECKPOINT_DIR}/STOP. Not training. The chain stops here."
   cancel_later_chunks
   exit 1
 fi
 
+# DONE: spare afterany slots still start. Release eval and exit 0.
 if [[ -f "${CHECKPOINT_DIR}/DONE" ]]; then
   echo "Found ${CHECKPOINT_DIR}/DONE. Training already finished."
   release_eval
@@ -97,6 +121,7 @@ fi
 
 CHAIN_JOB=""
 if [[ "${PHASE3_EXTERNAL_CHAIN:-0}" != "1" ]]; then
+  # afterany: successor starts after this job ends for any reason.
   if NEXT=$(sbatch --dependency=afterany:"${SLURM_JOB_ID}" \
       --job-name="${SLURM_JOB_NAME}" \
       --mail-user="${MAIL_USER}" \
@@ -112,6 +137,7 @@ fi
 # SLURM cancel sends SIGTERM to the job. Keep the shell alive so train.py can
 # finish the current step, save last.pt, and exit 2. A hard kill still leaves
 # the last save_every checkpoint, and the next chunk must resume from that.
+# The trap forwards TERM/INT to train.py; it does not save from the shell.
 train_pid=""
 trap 'if [[ -n "${train_pid}" ]]; then kill -TERM "${train_pid}" 2>/dev/null || true; fi' TERM INT
 

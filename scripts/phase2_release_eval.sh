@@ -1,4 +1,19 @@
 #!/bin/bash
+# Purpose: when a Phase 2 or Phase 3 run writes DONE, point that run's eval
+# at this chunk and cancel the spare chunks. Eval must not start after STOP.
+#
+# Inputs / env:
+#   $1 JOBS_FILE  $2 CHECKPOINT_DIR  $3 JOB_ID (the chunk that just finished)
+#   scontrol and scancel come from PATH so a unit test can stub them
+#
+# Outputs: scontrol update of the eval job's Dependency to afterok:JOB_ID;
+#   scancel of later chunk ids. Exit 0 even when it refuses to release, so a
+#   missing marker does not fail the training chunk.
+#
+# Chain: train_phase2.sbatch and train_phase3.sbatch call this after DONE.
+# The launcher first submits eval afterok the last spare chunk. Without this
+# retarget, eval would wait for those empty walltime slots.
+#
 # When a Phase 2 or Phase 3 run writes DONE, point that run's eval at this
 # chunk and cancel the spare chunks. Eval must not start after STOP.
 #
@@ -15,10 +30,13 @@ jobs_file="${1:?jobs file is required}"
 ckpt="${2:?checkpoint dir is required}"
 job_id="${3:?job id is required}"
 
+# STOP means a real failure. Do not let eval start, and do not cancel spares
+# here (the failing chunk already cancelled later chunks).
 if [[ -f "${ckpt}/STOP" ]]; then
   echo "STOP is present in ${ckpt}. Not releasing eval."
   exit 0
 fi
+# DONE is the only success marker. A walltime resume has neither STOP nor DONE.
 if [[ ! -f "${ckpt}/DONE" ]]; then
   echo "DONE is missing in ${ckpt}. Not releasing eval."
   exit 0
@@ -65,6 +83,8 @@ fi
 
 updated=0
 if [[ -n "${eval_id}" ]]; then
+  # afterok this finished chunk, not the last spare. Eval can start as soon
+  # as this job exits 0.
   if scontrol update "JobId=${eval_id}" "Dependency=afterok:${job_id}"; then
     echo "Eval ${eval_id} now depends on finished ${run} chunk ${job_id}."
     updated=1
@@ -76,6 +96,8 @@ else
   updated=1
 fi
 
+# If retarget failed, leave the spare chunks so the original afterok last
+# chunk dependency can still start eval.
 if [[ "${updated}" -ne 1 ]]; then
   exit 0
 fi
@@ -83,6 +105,7 @@ fi
 IFS=',' read -r -a chunks <<< "${chunk_ids}"
 seen=0
 for part in "${chunks[@]}"; do
+  # Cancel only chunks queued after this job. Earlier chunks already ran.
   if [[ "${seen}" -eq 1 && -n "${part}" ]]; then
     echo "Cancel spare ${run} chunk ${part}."
     scancel "${part}" || true

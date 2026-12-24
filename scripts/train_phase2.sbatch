@@ -11,6 +11,22 @@
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
 
+# Purpose: one 8-hour Phase 2 front-camera training chunk on one H200.
+#
+# Inputs / env:
+#   SLURM_JOB_ID, SLURM_JOB_NAME, SLURM_SUBMIT_DIR
+#   NUSCENES_ROOT, TORCH_HOME, CHECKPOINT_DIR, LSS_CONFIG
+#   PHASE2_EXTERNAL_CHAIN=1 when the launcher already queued the spare chunks
+#   WANDB_MODE (offline/disabled/dryrun are left alone)
+#   LSS_MAIL_USER, CONDA_PREFIX_LSS
+#
+# Outputs: last.pt, progress.json, optional DONE or STOP under CHECKPOINT_DIR;
+#   wandb runs under CHECKPOINT_DIR/wandb
+#
+# Chain: scripts/run_phase2_full.sh submits three chunks per run. Later
+# chunks are afterany the previous one. A direct sbatch of this file still
+# chains its own successor with afterany.
+#
 # Phase 2 front-camera training. One H200, 8 hour chunks.
 # scripts/run_phase2_full.sh submits a fixed chain and sets
 # PHASE2_EXTERNAL_CHAIN=1, so this file does not submit a further successor.
@@ -37,6 +53,7 @@ cd "${SLURM_SUBMIT_DIR}"
 module purge
 module load anaconda3/2024.06
 module load cuda/12.1.1
+# Absolute lss interpreter, PYTHONNOUSERSITE=1, and a sys.prefix check.
 # shellcheck disable=SC1091
 source scripts/use_lss_python.sh
 
@@ -93,12 +110,16 @@ release_eval() {
   bash scripts/phase2_release_eval.sh outputs/slurm/phase2-jobs.txt "${CHECKPOINT_DIR}" "${SLURM_JOB_ID}"
 }
 
+# STOP from a previous real failure. Exit 1, cancel later chunks, do not train.
+# Eval stays blocked because release_eval refuses to run while STOP exists.
 if [[ -f "${CHECKPOINT_DIR}/STOP" ]]; then
   echo "Found ${CHECKPOINT_DIR}/STOP. Not training. The chain stops here."
   cancel_later_chunks
   exit 1
 fi
 
+# DONE from an earlier chunk. Spare slots still start because of afterany;
+# they release eval again and exit 0 without training.
 if [[ -f "${CHECKPOINT_DIR}/DONE" ]]; then
   echo "Found ${CHECKPOINT_DIR}/DONE. Training already finished."
   release_eval
@@ -107,6 +128,7 @@ fi
 
 CHAIN_JOB=""
 if [[ "${PHASE2_EXTERNAL_CHAIN:-0}" != "1" ]]; then
+  # afterany: successor starts after this job ends for any reason.
   if NEXT=$(sbatch --dependency=afterany:"${SLURM_JOB_ID}" \
       --job-name="${SLURM_JOB_NAME}" \
       --mail-user="${MAIL_USER}" \
@@ -124,6 +146,7 @@ fi
 # SLURM cancel sends SIGTERM to the job. Keep the shell alive so train.py can
 # finish the current step, save last.pt, and exit 2. A hard kill still leaves
 # the last save_every checkpoint, and the next chunk must resume from that.
+# The trap forwards TERM/INT to train.py; it does not save from the shell.
 train_pid=""
 trap 'if [[ -n "${train_pid}" ]]; then kill -TERM "${train_pid}" 2>/dev/null || true; fi' TERM INT
 

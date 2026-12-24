@@ -9,6 +9,21 @@
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
 
+# Purpose: rewrite results/results.md from the two Phase 2 eval JSON files
+# and copy each run off scratch. This job does not score models.
+#
+# Inputs / env:
+#   SLURM_JOB_ID, SLURM_SUBMIT_DIR
+#   IPM_EVAL_JSON (default /scratch/$USER/lss-phase2-ipm/eval.json)
+#   VIEW_EVAL_JSON (default /scratch/$USER/lss-phase2-view/eval.json)
+#   LSS_RESULTS_DIR (default $HOME/lss-results)
+#   LSS_CHECKPOINT_COPY_MAX_BYTES (default 536870912, 512 MiB)
+#   CONDA_PREFIX_LSS via scripts/use_lss_python.sh
+#
+# Outputs: results/results.md; copies under $LSS_RESULTS_DIR/<run-name>
+#
+# Chain: scripts/run_phase2_full.sh submits this afterok both eval jobs.
+#
 # Copy the IPM and view eval JSON files into results/results.md.
 # This does not score the models. The eval jobs already did that.
 
@@ -21,6 +36,7 @@ cd "${SLURM_SUBMIT_DIR}"
 
 module purge
 module load anaconda3/2024.06
+# Absolute lss interpreter, PYTHONNOUSERSITE=1, and a sys.prefix check.
 # shellcheck disable=SC1091
 source scripts/use_lss_python.sh
 

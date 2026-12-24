@@ -1,10 +1,17 @@
 # Short GPU-debug config. Same 200x200 grid and six cameras as default.yaml,
 # with a smaller image, fewer depth bins, and no DataLoader workers.
 # Override data.root with NUSCENES_ROOT and checkpoints with CHECKPOINT_DIR.
+# Phase 1 loop: no model.kind (defaults to lss), no pos_weight_vehicle.
+# Used by scripts/debug_gpu_short.sbatch.
+# RNG seed for torch, numpy, and Python random. Full runs use 42; this smoke uses 0.
 seed: 0
+# Dataset location, cameras, and image size.
 data:
+  # nuScenes dataroot. ${USER} is expanded at load. NUSCENES_ROOT overrides this.
   root: /scratch/${USER}/nuscenes
+  # Mini split: enough to smoke the loader before trainval is required.
   version: v1.0-mini
+  # LSS requires all six surround cameras, in this order (utils/config.py).
   cameras:
     - CAM_FRONT
     - CAM_FRONT_RIGHT
@@ -12,34 +19,57 @@ data:
     - CAM_BACK
     - CAM_BACK_LEFT
     - CAM_BACK_RIGHT
-  image_size: [64, 176]  # height, width
+  image_size: [64, 176]  # height, width. Half of default 128x352; both divisible by stride 8.
+  # 0 workers: debug jobs have 4 CPUs, and README notes /dev/shm bus errors with workers.
   num_workers: 0
+# Channel 0 is vehicle, channel 1 is drivable. Loader refuses any other list.
 classes:
   - vehicle
   - drivable
+# Label cache and the vehicle filter.
 labels:
+  # Cached npz root. Version and split are subdirectories.
   cache_dir: /scratch/${USER}/lss-bev-cache
+  # nuScenes visibility 1 is 0-40% visible. 2 drops those boxes.
   min_visibility: 2
+  # Vehicle classes drawn into channel 0. Bikes and emergency vehicles are left out.
   categories:
     - vehicle.car
     - vehicle.truck
     - vehicle.bus
     - vehicle.trailer
     - vehicle.construction
+# Ego BEV grid and LSS depth range, in meters.
 bev:
+  # Ego x (forward), meters: [min, max, cell]. 0.5 m over 100 m is 200 rows.
   x_bound: [-50.0, 50.0, 0.5]
+  # Ego y (left), meters. Column grows with +y, so col 0 is ego-right.
   y_bound: [-50.0, 50.0, 0.5]
+  # Depth bins [min, max, step] in meters. Coarser and shorter than default 1-45 / 1 m.
   d_bound: [4.0, 20.0, 4.0]
+# Which network to build.
 model:
+  # Tiny CNN width. Default Phase 1 uses 64; 32 keeps the smoke small.
   backbone_channels: 32
+  # Lift context width. Matches backbone_channels here.
   context_channels: 32
+# Optimizer, schedule, loss, and checkpoint cadence.
 train:
+  # One sample per step. Enough to exercise the GPU path.
   batch_size: 1
+  # AdamW learning rate. Same 1e-4 as default.yaml.
   lr: 0.0001
+  # Epoch cap. Combined with --max-steps 20 on the debug job.
   epochs: 1
+  # Mixed precision on CUDA. Phase 1 uses the default fp16 GradScaler path.
   amp: true
+  # Write last.pt every N optimizer steps.
   save_every: 20
+  # CHECKPOINT_DIR overrides this. Matches debug_gpu_short.sbatch default.
   checkpoint_dir: /scratch/${USER}/lss-checkpoints-debug
+# Experiment logging.
 wandb:
+  # Off for the smoke. Compute jobs should not depend on the wandb API.
   enabled: false
+  # Project name if logging is turned on later.
   project: lss-nuscenes

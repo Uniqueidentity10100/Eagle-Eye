@@ -1,4 +1,18 @@
 #!/bin/bash
+# Purpose: print the real SLURM state of a Phase 3 debug chain so a person
+# can confirm eval-release fired. Unit tests stub scontrol; this asks sacct.
+#
+# Inputs / env:
+#   $1 jobs file (default outputs/slurm/phase3-debug-jobs.txt)
+#   Needs LSS_JOBS and EVAL_LSS_JOB in that file
+#
+# Outputs: sacct tables on stdout. Exit 1 if the jobs file or those keys
+#   are missing.
+#
+# Chain: run after scripts/run_phase3_debug.sh, once the first chunk log
+# says it reached the step count. Expect spare chunks CANCELLED and eval
+# Start shortly after the DONE chunk End.
+#
 # Print the real SLURM state of a Phase 3 debug chain.
 # Fake scontrol was used in the unit tests. This asks sacct.
 #

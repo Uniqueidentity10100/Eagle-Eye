@@ -1,4 +1,20 @@
 #!/bin/bash
+# Purpose: refuse to launch training if ImageNet weights are not already
+# cached. GPU nodes have no outbound internet.
+#
+# Inputs / env:
+#   argv: zero or more YAML configs. No args means check both resnet18 and
+#         efficientnet_b0.
+#   TORCH_HOME (default /scratch/$USER/torch)
+#
+# Outputs: one OK line per required file, or a missing/hash-mismatch message
+# and exit 1. Does not download.
+#
+# Chain: Phase 2 and Phase 3 launchers call this before any sbatch.
+# Login node must not start Python for this check: the script is bash-only.
+# It reads model.pretrained and model.backbone with awk, then hashes the
+# cached .pth with sha256sum or shasum.
+#
 # Refuse to launch training if the ImageNet weights are not already cached.
 # GPU nodes have no outbound internet. This script is bash-only so the login
 # node does not start Python. It checks the file and the sha256 prefix in the
@@ -12,6 +28,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
+# torchvision stores hub weights under hub/checkpoints.
 CHECKPOINT_DIR="${TORCH_HOME}/hub/checkpoints"
 
 sha256_hex() {
@@ -26,6 +43,8 @@ sha256_hex() {
   fi
 }
 
+# Tiny YAML reader so this stays bash-only. Only the model: block is scanned.
+# A key is taken from the first matching line; nested maps are not parsed.
 yaml_model_field() {
   local file="$1"
   local key="$2"
@@ -49,12 +68,15 @@ else
     fi
     pretrained="$(yaml_model_field "${config}" pretrained)"
     backbone="$(yaml_model_field "${config}" backbone)"
+    # pretrained: false (or a missing key) skips the weight files.
     if [[ "${pretrained}" != "true" ]]; then
       continue
     fi
     case "${backbone}" in
       efficientnet_b0) need_efficientnet=1 ;;
+      # tiny is the untrained Phase 1 CNN; no ImageNet file is required.
       tiny) ;;
+      # Empty backbone is treated as resnet18, matching the later-phase default.
       ""|resnet18) need_resnet=1 ;;
       *)
         echo "Unknown backbone ${backbone} in ${config}." >&2
@@ -77,6 +99,7 @@ check_one() {
   fi
   local digest
   digest="$(sha256_hex "${path}")"
+  # torchvision names the file with the first 8 hex digits of the sha256.
   if [[ "${digest}" != "${prefix}"* ]]; then
     echo "${path} sha256 ${digest} does not start with the filename hash ${prefix}" >&2
     missing=1

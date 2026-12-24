@@ -11,6 +11,24 @@
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
 
+# Purpose: Phase 1 training on the gpu partition. One H200, 8 hour chunks
+# that resubmit themselves so walltime does not end the run.
+#
+# Inputs / env:
+#   SLURM_JOB_ID, SLURM_SUBMIT_DIR
+#   NUSCENES_ROOT (default /scratch/$USER/nuscenes)
+#   CHECKPOINT_DIR (default /scratch/$USER/lss-checkpoints)
+#   LSS_CONFIG (default configs/default.yaml)
+#   LSS_MAIL_USER (default $USER@northeastern.edu), passed as --mail-user
+#   CONDA_PREFIX_LSS via scripts/use_lss_python.sh
+#
+# Outputs: last.pt under CHECKPOINT_DIR; CHAIN_JOB printed for the successor
+#
+# Chain: standalone Phase 1 chain. At start, unless STOP exists, this queues
+# another copy of itself with --dependency=afterany. afterany starts the
+# successor after this job exits for any reason, including walltime.
+# Phase 2 and Phase 3 use train_phase2.sbatch / train_phase3.sbatch instead.
+#
 # gpu partition: 1 GPU, 8 hour maximum (Explorer default walltime is 4 hours).
 # One H200. Mail goes to LSS_MAIL_USER, or ${USER}@northeastern.edu, passed
 # as --mail-user at submit time. From the repo root:
@@ -42,6 +60,7 @@ cd "${SLURM_SUBMIT_DIR}"
 module purge
 module load anaconda3/2024.06
 module load cuda/12.1.1
+# Absolute lss interpreter, PYTHONNOUSERSITE=1, and a sys.prefix check.
 # shellcheck disable=SC1091
 source scripts/use_lss_python.sh
 
@@ -50,11 +69,13 @@ export CHECKPOINT_DIR="${CHECKPOINT_DIR:-/scratch/${USER}/lss-checkpoints}"
 MAIL_USER="${LSS_MAIL_USER:-${USER}@northeastern.edu}"
 mkdir -p "${CHECKPOINT_DIR}" outputs/slurm
 
+# STOP is the operator halt. Exit 0 and do not queue another successor.
 if [[ -f "${CHECKPOINT_DIR}/STOP" ]]; then
   echo "Found ${CHECKPOINT_DIR}/STOP. Not training and not resubmitting."
   exit 0
 fi
 
+# afterany: successor starts even if this chunk hits walltime or fails.
 if NEXT=$(sbatch --dependency=afterany:"${SLURM_JOB_ID}" --mail-user="${MAIL_USER}" --parsable "$0"); then
   echo "CHAIN_JOB=${NEXT}"
   echo "Stop the chain with: scancel ${NEXT}"

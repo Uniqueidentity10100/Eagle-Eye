@@ -1,4 +1,18 @@
 #!/bin/bash
+# Purpose: upload offline wandb runs from the Explorer login node, where
+# api.wandb.ai is reachable.
+#
+# Inputs / env:
+#   argv: optional extra wandb directories
+#   CONDA_PREFIX_LSS (default /scratch/$USER/envs/lss) for the wandb binary
+#   Refuses to run when SLURM_JOB_ID is set
+#
+# Outputs: wandb sync of each found directory. Exit 0 if nothing to upload.
+#
+# Chain: after a compute job set WANDB_MODE=offline. Default dirs are
+# ./wandb, lss-phase2-ipm/wandb, and lss-phase2-view/wandb. Phase 3 dirs
+# are not in that default list; pass them as extra arguments.
+#
 # Upload offline wandb runs. Run this on the Explorer login node, where
 # api.wandb.ai is reachable. Compute nodes that cannot reach wandb already
 # set WANDB_MODE=offline and write runs under each checkpoint directory.
@@ -14,6 +28,7 @@ if [[ -n "${SLURM_JOB_ID:-}" ]]; then
   exit 1
 fi
 
+# Login-node reachability probe. This is python3, not the training interpreter.
 if ! python3 -c 'import socket; socket.create_connection(("api.wandb.ai", 443), 10)'; then
   echo "api.wandb.ai is not reachable from this machine, so the upload cannot start." >&2
   exit 1

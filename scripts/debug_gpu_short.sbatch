@@ -11,6 +11,22 @@
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
 
+# Purpose: Phase 1 GPU smoke on gpu-short. Either five synthetic steps or
+# 20 real v1.0-mini steps with configs/debug.yaml.
+#
+# Inputs / env:
+#   SLURM_JOB_ID, SLURM_SUBMIT_DIR
+#   LSS_DUMMY=1 selects the synthetic path
+#   NUSCENES_ROOT (default /scratch/$USER/nuscenes)
+#   CHECKPOINT_DIR (default /scratch/$USER/lss-checkpoints-debug)
+#   LSS_MAIL_USER is passed as --mail-user at submit; #SBATCH cannot expand it
+#   CONDA_PREFIX_LSS via scripts/use_lss_python.sh
+#
+# Outputs: last.pt under CHECKPOINT_DIR; logs in outputs/slurm/lss-debug-<job>.out
+#
+# Chain: standalone. Submit from the repo root after mkdir -p outputs/slurm.
+# This is not the Phase 2 or Phase 3 trainval chain.
+#
 # gpu-short is the 2-hour, higher-priority debug partition (Explorer default
 # walltime is 1 hour, maximum is 2). One H200. Mail goes to LSS_MAIL_USER, or
 # ${USER}@northeastern.edu, passed as --mail-user at submit time. From the
@@ -32,7 +48,9 @@ cd "${SLURM_SUBMIT_DIR}"
 
 module purge
 module load anaconda3/2024.06
+# cuda/12.1.1 matches pytorch-cuda=12.1 / the cu121 wheel.
 module load cuda/12.1.1
+# Absolute lss interpreter, PYTHONNOUSERSITE=1, and a sys.prefix check.
 # shellcheck disable=SC1091
 source scripts/use_lss_python.sh
 

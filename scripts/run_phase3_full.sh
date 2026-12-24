@@ -1,4 +1,19 @@
 #!/bin/bash
+# Purpose: submit the Phase 3 six-camera trainval chain from an Explorer
+# login node. Checks files and calls sbatch. Does not train on this node.
+#
+# Inputs / env:
+#   NUSCENES_ROOT, CONDA_PREFIX_LSS, TORCH_HOME, LSS_MAIL_USER
+#   Requires configs/phase3_lss.yaml, CAM_FRONT and CAM_BACK, the lss env,
+#   sbatch, cached ImageNet weights, and a matching label manifest
+#
+# Outputs: job ids on stdout and in outputs/slurm/phase3-jobs.txt
+#
+# Chain:
+#   optional cache array -> finalize afterok (same Phase 2 label cache) ->
+#   three 8 h gpu chunks (later chunks afterany) -> eval afterok the last
+#   chunk (DONE retargets eval and cancels spares) -> collect afterok eval.
+#
 # Submit the Phase 3 six-camera trainval chain from an Explorer login node.
 #
 #   bash scripts/run_phase3_full.sh
@@ -45,6 +60,7 @@ fi
 
 mkdir -p outputs/slurm
 
+# STOP blocks relaunch until the operator removes it. DONE skips training.
 if [[ -f "${LSS_DIR}/STOP" ]]; then
   echo "Found ${LSS_DIR}/STOP from a failed job. Remove it before relaunch:" >&2
   echo "  rm ${LSS_DIR}/STOP" >&2
@@ -60,11 +76,14 @@ fi
 export NUSCENES_ROOT
 export PYTHONNOUSERSITE=1
 export TORCH_HOME
+# Bash-only weight preflight. Login node must not start Python for this check.
 if ! bash scripts/check_pretrained_weights.sh "${LSS_CONFIG}"; then
   echo "No jobs were submitted." >&2
   exit 1
 fi
 
+# Reuses the Phase 2 trainval cache. 0 = complete, 2 = submit the array,
+# 1 = manifest disagrees with this config.
 set +e
 "${PYTHON}" tools/check_label_cache.py --config "${LSS_CONFIG}"
 cache_rc=$?
@@ -77,6 +96,7 @@ elif [[ "${cache_rc}" -eq 2 ]]; then
   echo "Label cache is not complete. Submitting the cache array."
   CACHE_JOB="$(sbatch --parsable --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",NUM_SHARDS=16 scripts/cache_phase2.sbatch)"
   CACHE_JOB="${CACHE_JOB%%;*}"
+  # afterok the array: finalize runs only if every shard exits 0.
   FINALIZE_JOB="$(sbatch --parsable --dependency=afterok:"${CACHE_JOB}" --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}" scripts/finalize_phase2_cache.sbatch)"
   FINALIZE_JOB="${FINALIZE_JOB%%;*}"
 else
@@ -102,6 +122,8 @@ else
         --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${JOBS_FILE}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}" \
         scripts/train_phase3.sbatch)"
     elif [[ "${i}" -gt 1 ]]; then
+      # afterany: walltime, cancel, or a hard kill still starts the next
+      # chunk, which resumes from last.pt. STOP makes it exit without training.
       id="$(sbatch --parsable --dependency=afterany:"${prev}" \
         --job-name=lss-phase3 \
         --mail-user="${MAIL_USER}" \
@@ -139,16 +161,19 @@ NUSCENES_ROOT=${NUSCENES_ROOT}
 EOF
 }
 
+# Chunk ids first, so a fast DONE can name the spare jobs.
 write_jobs_file
 
 if [[ ${#LSS_IDS[@]} -gt 0 ]]; then
   last_index=$(( ${#LSS_IDS[@]} - 1 ))
+  # Fallback afterok the last spare. DONE retargets eval onto the finishing chunk.
   EVAL_LSS="$(sbatch --parsable --dependency=afterok:"${LSS_IDS[${last_index}]}" \
     --job-name=lss-eval-phase3 \
     --mail-user="${MAIL_USER}" \
     --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT="${LSS_DIR}/last.pt",EVAL_JSON="${LSS_DIR}/eval.json" \
     scripts/eval_phase3.sbatch)"
 else
+  # Training already DONE: eval can start immediately.
   EVAL_LSS="$(sbatch --parsable \
     --job-name=lss-eval-phase3 \
     --mail-user="${MAIL_USER}" \

@@ -1,4 +1,16 @@
 #!/bin/bash
+# Purpose: print whether torch can see a CUDA device, and the device name.
+# Does not train.
+#
+# Inputs / env:
+#   PYTHON (default python, else python3)
+#   Environment Modules, when present, to load cuda/12.1.1
+#
+# Outputs: cuda_available True/False and device name (or cpu) on stdout
+#
+# Chain: manual probe inside a GPU allocation. Not submitted by the trainval
+# launchers.
+#
 # CUDA visibility probe. Does not train.
 #
 # On Explorer, run this inside a GPU allocation (gpu-short, gpu, or an
@@ -16,6 +28,8 @@ else
   echo "No Environment Modules on this machine. On Explorer, inside a GPU job: module avail cuda && module load cuda/12.1.1"
 fi
 
+# This probe uses whatever python is on PATH. It does not source
+# scripts/use_lss_python.sh.
 PYTHON="${PYTHON:-python}"
 if ! command -v "${PYTHON}" >/dev/null 2>&1; then
   PYTHON=python3

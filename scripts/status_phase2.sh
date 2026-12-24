@@ -1,4 +1,15 @@
 #!/bin/bash
+# Purpose: print Phase 2 chain status from logs and SLURM. Does not train
+# or evaluate.
+#
+# Inputs / env:
+#   CONDA_PREFIX_LSS (default /scratch/$USER/envs/lss). Falls back to python3
+#   because tools/phase2_status.py is written to run without OpenCV.
+#
+# Outputs: status text from tools/phase2_status.py (queue, step, IoU, FLAG)
+#
+# Chain: login-node monitor after scripts/run_phase2_full.sh.
+#
 # Phase 2 chain status. Safe on the login node: it reads logs and asks SLURM.
 # It does not train or evaluate.
 #

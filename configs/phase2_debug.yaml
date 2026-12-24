@@ -1,46 +1,90 @@
 # CPU/GPU smoke for the front-camera path. Tiny backbone, no ImageNet download.
 # Use --dummy. The real overfit config is configs/phase2_overfit.yaml.
+# No labels: block: --dummy never opens the cache. A real mini run would
+# rasterize on the fly unless labels are added.
+# Seed 0, same as the other short smokes.
 seed: 0
+# Run identity written into the results row.
 run:
+  # Name stored on eval JSON and results rows.
   name: phase2-debug
+# Dataset location, cameras, and image size.
 data:
+  # nuScenes dataroot. NUSCENES_ROOT overrides this path.
   root: /scratch/${USER}/nuscenes
+  # Dataset split. The label-cache path includes this version.
   version: v1.0-mini
+  # IPM and view_transform accept only CAM_FRONT.
   cameras:
     - CAM_FRONT
+  # Tiny image for a one-step smoke. Both sides divisible by stride 8.
   image_size: [64, 176]
+  # DataLoader workers. 0 loads in the training process.
   num_workers: 0
+# Channel 0 vehicle, channel 1 drivable. Any other list is rejected.
 classes:
   - vehicle
   - drivable
+# Ego BEV grid and LSS depth range, in meters.
 bev:
+  # Ego forward [min, max, step]. +/-50 m at 0.5 m is 200 rows.
   x_bound: [-50.0, 50.0, 0.5]
+  # Ego left [min, max, step]. Column grows with +y.
   y_bound: [-50.0, 50.0, 0.5]
+  # Present for the shared loader. IPM does not lift depth bins; LSS does.
   d_bound: [4.0, 20.0, 4.0]
+# Which network to build.
 model:
+  # Front-camera inverse-perspective baseline.
   kind: ipm
+  # backward: each BEV cell samples the image. Default since the forward splat
+  # covered too few cells.
   ipm: backward
+  # tiny: Phase 1 GroupNorm CNN. No ImageNet file, so pretrained stays false.
   backbone: tiny
+  # Load ImageNet weights. GPU nodes cannot download them.
   pretrained: false
+  # Decoder / projection width. Full runs use 64.
   channels: 32
+# Optimizer, schedule, loss, and checkpoint cadence.
 train:
+  # Samples per optimizer step.
   batch_size: 1
+  # Slightly higher than Phase 1 1e-4; overfit uses 3e-4.
   lr: 0.0003
+  # Cosine floor. 1% of this lr.
   min_lr: 0.000003
+  # No decay on a one-step smoke.
   weight_decay: 0.0
+  # Epoch cap. Full runs also stop at train.steps.
   epochs: 1
+  # No warmup on a one-step smoke.
   warmup_steps: 0
+  # CUDA autocast. Ignored on CPU.
   amp: true
+  # bf16 on the tracked Phase 2 loop. No GradScaler.
   amp_dtype: bf16
+  # Max L2 grad norm after backward.
   grad_clip: 1.0
+  # Vehicle BCE positive weight. Empty cells dominate that map.
   pos_weight_vehicle: 5.0
+  # Scale on the mean vehicle loss.
   vehicle_loss_weight: 1.0
+  # Scale on the mean drivable loss.
   drivable_loss_weight: 1.0
+  # Focal loss off. gamma is unused unless focal is true.
   focal: false
+  # Focal exponent, used only when focal is true.
   focal_gamma: 2.0
+  # Write last.pt every this many steps. Bounds loss after a hard kill.
   save_every: 20
+  # 0 disables prediction panels.
   log_images_every: 0
+  # Directory for last.pt, progress.json, DONE, and STOP.
   checkpoint_dir: /scratch/${USER}/lss-phase2-debug
+# Experiment logging.
 wandb:
+  # Turn this block on. For wandb, also falls back to offline if the API is unreachable.
   enabled: false
+  # wandb project name.
   project: lss-nuscenes

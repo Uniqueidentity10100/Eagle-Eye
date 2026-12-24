@@ -2,12 +2,19 @@
 # Twenty real trainval steps are enough for chunk 1 to write DONE. The spare
 # chunks must then show CANCELLED in sacct, and eval must start without
 # waiting for those spare slots.
+# Submitted by scripts/run_phase3_debug.sh. Seed 42 matches the full run.
 seed: 42
+# Run identity written into the results row.
 run:
+  # Results-row name for this run.
   name: phase3-lss-debug
+# Dataset location, cameras, and image size.
 data:
+  # nuScenes dataroot. NUSCENES_ROOT overrides this path.
   root: /scratch/${USER}/nuscenes
+  # Trainval, so the Phase 2 label cache applies.
   version: v1.0-trainval
+  # Camera list. LSS needs all six; IPM and the view transformer use CAM_FRONT only.
   cameras:
     - CAM_FRONT
     - CAM_FRONT_RIGHT
@@ -15,52 +22,94 @@ data:
     - CAM_BACK
     - CAM_BACK_LEFT
     - CAM_BACK_RIGHT
+  # Smaller than the full 224x480 so 20 steps finish inside gpu-short.
   image_size: [128, 352]
+  # gpu-short debug job has 4 CPUs. Two workers leave room for the main process.
   num_workers: 2
+  # Caps the train loader. 20 steps at batch 2 do not need the full split.
   max_samples: 32
+# Channel 0 vehicle, channel 1 drivable. Any other list is rejected.
 classes:
   - vehicle
   - drivable
+# Label cache and the vehicle filter.
 labels:
+  # Label-cache root. Files live under version/split/token.npz.
   cache_dir: /scratch/${USER}/lss-bev-cache
+  # Minimum nuScenes visibility. 2 keeps boxes at least 40% visible.
   min_visibility: 2
+  # Vehicle prefixes kept in channel 0. Bikes are excluded.
   categories:
     - vehicle.car
     - vehicle.truck
     - vehicle.bus
     - vehicle.trailer
     - vehicle.construction
+# Ego BEV grid and LSS depth range, in meters.
 bev:
+  # Ego forward [min, max, step]. +/-50 m at 0.5 m is 200 rows.
   x_bound: [-50.0, 50.0, 0.5]
+  # Ego left [min, max, step]. Column grows with +y.
   y_bound: [-50.0, 50.0, 0.5]
+  # Depth bins [min, max, step] in meters. IPM does not sample these bins.
   d_bound: [1.0, 45.0, 1.0]
+# Which network to build.
 model:
+  # lss, ipm, or view_transform.
   kind: lss
+  # tiny, resnet18, or efficientnet_b0.
   backbone: resnet18
+  # Load ImageNet weights. GPU nodes cannot download them.
   pretrained: true
+  # Encoder projection width and decoder width.
   channels: 64
+  # Lifted feature width written into the BEV grid.
   context_channels: 64
+# Train-split image augmentation. Val does not use it.
 augment:
+  # Turn this block on. For wandb, also falls back to offline if the API is unreachable.
   enabled: false
+# Optimizer, schedule, loss, and checkpoint cadence.
 train:
+  # Samples per optimizer step.
   batch_size: 2
+  # Same peak lr as the full Phase 3 run.
   lr: 0.0002
+  # Cosine floor at the end of the schedule.
   min_lr: 0.000001
+  # AdamW weight decay.
   weight_decay: 0.01
+  # Chunk 1 hits this and writes DONE.
   steps: 20
+  # Epoch cap above the 20-step budget (32 samples / batch 2 = 16 steps/epoch).
   epochs: 2
+  # Linear warmup length before the cosine decay.
   warmup_steps: 5
+  # CUDA autocast. Ignored on CPU.
   amp: true
+  # Autocast dtype. bf16 does not use a GradScaler.
   amp_dtype: bf16
+  # Maximum gradient norm.
   grad_clip: 1.0
+  # BCE multiplier on positive vehicle cells.
   pos_weight_vehicle: 5.0
+  # Scale on the mean vehicle loss.
   vehicle_loss_weight: 1.0
+  # Scale on the mean drivable loss.
   drivable_loss_weight: 1.0
+  # Focal reweighting. Configs leave this off.
   focal: false
+  # Write last.pt every this many steps. Bounds loss after a hard kill.
   save_every: 20
+  # Write epoch_XXX.pt. Overfit sets this false and keeps last.pt only.
   save_epochs: false
+  # wandb prediction-panel interval in steps. 0 disables it.
   log_images_every: 20
+  # Directory for last.pt, progress.json, DONE, and STOP.
   checkpoint_dir: /scratch/${USER}/lss-phase3-debug
+# Experiment logging.
 wandb:
+  # Turn this block on. For wandb, also falls back to offline if the API is unreachable.
   enabled: false
+  # wandb project name.
   project: lss-nuscenes

@@ -2,10 +2,17 @@
 # data.root and train.checkpoint_dir expand ${USER}. Override without editing:
 #   NUSCENES_ROOT=/projects/<lab>/nuscenes
 #   CHECKPOINT_DIR=/scratch/$USER/lss-checkpoints
+# No model.kind: build_model defaults to lss with the tiny untrained CNN
+# because model.backbone is absent. Used by scripts/train_gpu.sbatch.
+# Seed 42 is the trainval seed recorded on result rows.
 seed: 42
+# Dataset location, cameras, and image size.
 data:
+  # nuScenes dataroot. ${USER} is expanded at load. NUSCENES_ROOT overrides this.
   root: /scratch/${USER}/nuscenes
+  # Start on mini. Switch to v1.0-trainval after the full tables are extracted.
   version: v1.0-mini
+  # Six surround cameras, required order for kind lss.
   cameras:
     - CAM_FRONT
     - CAM_FRONT_RIGHT
@@ -13,37 +20,58 @@ data:
     - CAM_BACK
     - CAM_BACK_LEFT
     - CAM_BACK_RIGHT
-  image_size: [128, 352]  # height, width
+  image_size: [128, 352]  # height, width. Both divisible by the stride-8 encoder.
+  # Four workers. Keep this at or below --cpus-per-task.
   num_workers: 4
+# Channel 0 vehicle, channel 1 drivable.
 classes:
   - vehicle
   - drivable
+# Label cache and the vehicle filter.
 labels:
   # Shared with Phase 2. Visibility 2 drops boxes that are under 40% visible.
   # Categories are car, truck, bus, trailer, and construction (not bikes).
   cache_dir: /scratch/${USER}/lss-bev-cache
+  # Minimum nuScenes visibility. 2 keeps boxes at least 40% visible.
   min_visibility: 2
+  # Vehicle prefixes kept in channel 0. Bikes are excluded.
   categories:
     - vehicle.car
     - vehicle.truck
     - vehicle.bus
     - vehicle.trailer
     - vehicle.construction
+# Ego BEV grid and LSS depth range, in meters.
 bev:
   # 0.5 m cells over [-50, 50] is 200 by 200. Row grows with ego +x, col with ego +y.
   x_bound: [-50.0, 50.0, 0.5]
+  # Ego left [min, max, step]. Column grows with +y.
   y_bound: [-50.0, 50.0, 0.5]
+  # Depth bins 1 m to 45 m, step 1 m. Grid still extends to 50 m.
   d_bound: [1.0, 45.0, 1.0]
+# Which network to build.
 model:
+  # Tiny CNN output width. Later phases use model.channels instead.
   backbone_channels: 64
+  # Lift context width. Same 64 as the backbone here.
   context_channels: 64
+# Optimizer, schedule, loss, and checkpoint cadence.
 train:
+  # Phase 1 batch. Later full runs use 16 on one H200.
   batch_size: 4
+  # AdamW lr. Phase 1 has no warmup/cosine keys; those default in train.py.
   lr: 0.0001
+  # Epoch budget. No train.steps, so DONE is written when the epoch loop ends.
   epochs: 20
+  # AMP on CUDA. Phase 1 omits amp_dtype, so the fp16 scaler path is used.
   amp: true
+  # Checkpoint every 100 steps. Full Phase 2/3 runs use 1000.
   save_every: 100
+  # CHECKPOINT_DIR overrides this.
   checkpoint_dir: /scratch/${USER}/lss-checkpoints
+# Experiment logging.
 wandb:
+  # Off by default for Phase 1.
   enabled: false
+  # wandb project name.
   project: lss-nuscenes
