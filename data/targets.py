@@ -11,10 +11,14 @@ Visibility tokens in nuScenes are "1" through "4" (0–40%, 40–60%, 60–80%,
 80–100% of the box is visible). The default minimum is 2: a box that is
 almost fully occluded is not a fair penalty for a camera model. Set the
 minimum to 1 to keep every box.
+
+Kept boxes are later turned into ego-frame bottom-face polygons and
+rasterized as channel 0 of the (2, rows, cols) BEV target.
 """
 
 from __future__ import annotations
 
+# Default vehicle prefixes. Configs pass this list explicitly when caching.
 VEHICLE_CATEGORIES: tuple[str, ...] = (
     "vehicle.car",
     "vehicle.truck",
@@ -25,14 +29,42 @@ VEHICLE_CATEGORIES: tuple[str, ...] = (
 
 
 def category_allowed(name: str, categories: tuple[str, ...] | None) -> bool:
-    """True when name is a configured vehicle class. None keeps every vehicle.*."""
+    """True when name is a configured vehicle class. None keeps every vehicle.*.
+
+    Prefix match is ``name == category`` or ``name.startswith(category + ".")``,
+    so ``vehicle.bus`` keeps ``vehicle.bus.rigid`` and ``vehicle.car`` does
+    not keep ``vehicle.cart``. ``None`` is the dataset default when the
+    config omits a category list: every ``vehicle.*`` name, including bikes.
+
+    Args:
+        name: str. nuScenes ``category_name``, for example ``vehicle.car``.
+        categories: tuple of str, or None. Allowed prefixes. None means
+            any name that starts with ``vehicle.``.
+
+    Returns:
+        bool. Whether this annotation's category is in the vehicle channel.
+    """
     if categories is None:
         return name.startswith("vehicle.")
     return any(name == category or name.startswith(category + ".") for category in categories)
 
 
 def visibility_level(annotation: dict, nusc=None) -> int:
-    """Numeric nuScenes visibility level for one sample_annotation."""
+    """Numeric nuScenes visibility level for one sample_annotation.
+
+    On the public tables the annotation's ``visibility_token`` is already
+    the level string ``"1"`` .. ``"4"``. If it is not a digit, the token is
+    looked up in the visibility table, which needs a NuScenes handle.
+
+    Args:
+        annotation: dict. One ``sample_annotation`` record. Reads
+            ``visibility_token``.
+        nusc: optional. NuScenes instance used only when the token is not
+            a numeric level. None raises KeyError in that case.
+
+    Returns:
+        int. Visibility level, typically 1..4.
+    """
     token = str(annotation.get("visibility_token") or "")
     if token.isdigit():
         return int(token)
@@ -43,7 +75,26 @@ def visibility_level(annotation: dict, nusc=None) -> int:
 
 
 def annotation_kept(annotation: dict, categories: tuple[str, ...] | None, min_visibility: int | None, nusc=None) -> bool:
-    """Category filter, then the visibility floor. min_visibility None keeps every level."""
+    """Category filter, then the visibility floor. min_visibility None keeps every level.
+
+    The dataset calls this for every sample annotation before reading the
+    box. Category rejection happens first so a bike never hits the
+    visibility lookup. ``min_visibility`` of 2 drops level-1 boxes (0-40%
+    visible). Values outside 1..4 raise rather than silently keeping all.
+
+    Args:
+        annotation: dict. One ``sample_annotation`` with ``category_name``
+            and ``visibility_token``.
+        categories: tuple of str, or None. Passed through to
+            ``category_allowed``.
+        min_visibility: int or None. Minimum level to keep, 1..4. None
+            skips the visibility test.
+        nusc: optional. NuScenes instance for a non-numeric visibility
+            token.
+
+    Returns:
+        bool. True when the box should be rasterized into channel 0.
+    """
     if not category_allowed(annotation["category_name"], categories):
         return False
     if min_visibility is None:

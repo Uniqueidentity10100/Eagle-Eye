@@ -1,9 +1,16 @@
-"""Expected nuScenes dataroot pieces, shared by the dataset and the layout check."""
+"""Expected nuScenes dataroot pieces, shared by the dataset and the layout check.
+
+The dataset refuses to start when a required metadata table is missing.
+``tools/check_layout.py`` prints the same tables plus camera folders, lidar
+folders, and map-expansion JSON so a compute node can see what still needs
+to be extracted. This module does not download data.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+# Surround order used by the six-camera configs. Phase 2 may pass CAM_FRONT only.
 CAMERAS: tuple[str, ...] = (
     "CAM_FRONT",
     "CAM_FRONT_RIGHT",
@@ -13,6 +20,7 @@ CAMERAS: tuple[str, ...] = (
     "CAM_BACK_RIGHT",
 )
 
+# The 13 JSON tables under root/version. Training cannot resolve samples without them.
 META_FILES: tuple[str, ...] = (
     "attribute.json",
     "calibrated_sensor.json",
@@ -29,6 +37,7 @@ META_FILES: tuple[str, ...] = (
     "visibility.json",
 )
 
+# Map-expansion files, one per nuScenes log location. Drivable targets need these.
 MAP_LOCATIONS: tuple[str, ...] = (
     "boston-seaport",
     "singapore-hollandvillage",
@@ -38,13 +47,36 @@ MAP_LOCATIONS: tuple[str, ...] = (
 
 
 def missing_metadata(root: Path | str, version: str) -> list[Path]:
-    """Return required metadata tables that are not files under root/version."""
+    """Return required metadata tables that are not files under root/version.
+
+    Used by the layout printer and by ``require_metadata``. An empty list
+    means every table in ``META_FILES`` is present as a file.
+
+    Args:
+        root: Path or str. nuScenes dataroot.
+        version: str. Release folder name, for example ``v1.0-mini``.
+
+    Returns:
+        list[Path]. Absolute or joined paths of missing tables, in
+        ``META_FILES`` order. Empty when nothing is missing.
+    """
     base = Path(root) / version
     return [base / name for name in META_FILES if not (base / name).is_file()]
 
 
 def require_metadata(root: Path | str, version: str) -> None:
-    """Raise FileNotFoundError listing every missing mini/trainval table."""
+    """Raise FileNotFoundError listing every missing mini/trainval table.
+
+    The dataset calls this before constructing NuScenes so a partial
+    extract fails with the download hint rather than a later KeyError.
+
+    Args:
+        root: Path or str. nuScenes dataroot.
+        version: str. Release folder name.
+
+    Returns:
+        None. Raises FileNotFoundError when any required table is absent.
+    """
     missing = missing_metadata(root, version)
     if not missing:
         return
@@ -57,6 +89,8 @@ def require_metadata(root: Path | str, version: str) -> None:
     )
 
 
+# Lidar folders are optional for a camera-only layout check. The BEV dataset
+# still needs LIDAR_TOP sample_data for the keyframe ego pose.
 OPTIONAL_CAMERA_ONLY: tuple[str, ...] = (
     "samples/LIDAR_TOP",
     "sweeps/LIDAR_TOP",
@@ -64,7 +98,22 @@ OPTIONAL_CAMERA_ONLY: tuple[str, ...] = (
 
 
 def layout_rows(root: Path | str, version: str) -> list[tuple[str, Path, bool]]:
-    """Present/missing rows for metadata, sensor folders, and map expansion."""
+    """Present/missing rows for metadata, sensor folders, and map expansion.
+
+    Each row is ``(label, path, present)``. Labels for lidar folders match
+    ``OPTIONAL_CAMERA_ONLY`` so the layout printer can mark them optional.
+    The other release's ``sample.json`` is included so a mini check still
+    shows whether trainval metadata is also on disk.
+
+    Args:
+        root: Path or str. nuScenes dataroot.
+        version: str. Release being checked, ``v1.0-mini`` or otherwise
+            treated as wanting the mini sample table as the "other" row.
+
+    Returns:
+        list[tuple[str, Path, bool]]. One row per checked path, present
+        True when the file or directory exists.
+    """
     base = Path(root)
     rows: list[tuple[str, Path, bool]] = []
     for name in META_FILES:
