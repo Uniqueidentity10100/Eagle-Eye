@@ -22,7 +22,7 @@
 #   PHASE3_JOBS_FILE (default outputs/slurm/phase3-jobs.txt)
 #   WANDB_MODE, LSS_MAIL_USER, CONDA_PREFIX_LSS
 #
-# Outputs: last.pt, progress.json, optional DONE or STOP under CHECKPOINT_DIR
+# Outputs: last.pt, the per-step status file, and optional DONE or STOP under CHECKPOINT_DIR
 #
 # Chain: scripts/run_phase3_full.sh and scripts/run_phase3_debug.sh submit
 # three chunks. Later chunks are afterany the previous one. A direct sbatch
