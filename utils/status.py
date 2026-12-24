@@ -1,4 +1,8 @@
-"""Flags for scripts/status_phase2.sh. No torch, no nuScenes."""
+"""Flags for scripts/status_phase2.sh. No torch, no nuScenes.
+
+The status script has to run on the login node, so this module stays
+stdlib-only and reads the JSON files a training chunk already wrote.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +15,15 @@ def run_flags(progress: dict | None, chunk: dict | None, job_running: bool, done
     A NaN loss is always flagged. A step that is still the chunk's starting
     step is flagged only after that chunk has left the queue and the run is
     not finished. A job that is still pending or running is left alone.
+
+    Args:
+        progress (dict | None): Parsed ``progress.json``, or None if missing.
+        chunk (dict | None): Parsed ``chunk.json`` for the last job, or None.
+        job_running (bool): True while the SLURM job is pending or running.
+        done (bool): True when ``DONE`` exists for this run.
+
+    Returns:
+        list[str]: Zero or more flag strings. Empty means no problem found.
     """
     flags: list[str] = []
     if not progress:

@@ -1,4 +1,10 @@
-"""Config loading. Paths expand ${USER} and optional ${SCRATCH}."""
+"""Config loading. Paths expand ${USER} and optional ${SCRATCH}.
+
+Explorer jobs share one YAML across users. Expanding ``${USER}`` and
+``${SCRATCH}`` at load time keeps dataset and checkpoint paths off the
+committed config. ``NUSCENES_ROOT`` and ``CHECKPOINT_DIR`` override those
+paths without editing the file.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +17,15 @@ from data.layout import CAMERAS
 
 
 def expand_path(text: str) -> str:
+    """Expand user, scratch, home, and environment variables in one path string.
+
+    Args:
+        text (str): Path that may contain ``${USER}``, ``$USER``,
+            ``${SCRATCH}``, ``$SCRATCH``, ``~``, or other env vars.
+
+    Returns:
+        str: Expanded path. ``SCRATCH`` defaults to ``/scratch/$USER``.
+    """
     user = os.environ.get("USER") or "user"
     scratch = os.environ.get("SCRATCH") or f"/scratch/{user}"
     expanded = text.replace("${USER}", user).replace("$USER", user)
@@ -19,6 +34,14 @@ def expand_path(text: str) -> str:
 
 
 def _expand(value):
+    """Walk a YAML value and expand every string path.
+
+    Args:
+        value: A string, list, dict, or scalar from the loaded YAML.
+
+    Returns:
+        The same structure with strings passed through ``expand_path``.
+    """
     if isinstance(value, str):
         return expand_path(value)
     if isinstance(value, list):
@@ -29,6 +52,17 @@ def _expand(value):
 
 
 def load_config(path: str | Path) -> dict:
+    """Load a YAML config, expand paths, apply env overrides, and validate.
+
+    Training and eval share this loader so a scratch path or camera list
+    cannot drift between the two entry points.
+
+    Args:
+        path (str | Path): YAML file to read.
+
+    Returns:
+        dict: Validated config mapping.
+    """
     config_path = Path(path)
     if not config_path.is_file():
         raise FileNotFoundError(f"config not found: {config_path}")
@@ -48,6 +82,18 @@ def load_config(path: str | Path) -> dict:
 
 
 def _validate(cfg: dict) -> None:
+    """Reject configs that would train the wrong cameras, classes, or grid.
+
+    Channel 0 must stay vehicle and channel 1 drivable so the loss, IoU,
+    and viewers agree. LSS needs all six surround cameras; the Phase 2
+    baselines are front-only.
+
+    Args:
+        cfg (dict): Expanded config mapping.
+
+    Raises:
+        ValueError: If a required field is missing or inconsistent.
+    """
     if cfg.get("classes") != ["vehicle", "drivable"]:
         raise ValueError("classes must be [vehicle, drivable] so channel 0 is vehicle and channel 1 is drivable")
     kind = str(cfg.get("model", {}).get("kind", "lss"))

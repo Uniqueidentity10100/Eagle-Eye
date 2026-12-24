@@ -1,4 +1,9 @@
-"""Synthetic batches for CUDA smoke tests before nuScenes is on disk."""
+"""Synthetic batches for CUDA smoke tests before nuScenes is on disk.
+
+Images are random noise. Targets are a centered vehicle square and a
+larger drivable rectangle so a dummy step still exercises both channels.
+The stored grid keeps row as ego forward and column as ego left.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +14,19 @@ from models.lss import default_extrinsics, default_intrinsics
 
 
 def synthetic_batch(cfg: dict, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build one dummy batch with the same tensor ranks as a real loader batch.
+
+    Args:
+        cfg (dict): Loaded config. Uses batch size, image size, camera
+            count, and BEV bounds.
+        device (torch.device): Device that receives the tensors.
+
+    Returns:
+        tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        ``images`` of shape ``(B, N, 3, H, W)``, ``intrinsics`` of shape
+        ``(B, N, 3, 3)``, ``extrinsics`` of shape ``(B, N, 4, 4)``, and
+        ``target`` of shape ``(B, 2, rows, cols)``.
+    """
     batch = int(cfg["train"]["batch_size"])
     height, width = (int(value) for value in cfg["data"]["image_size"])
     cameras = len(cfg["data"]["cameras"])

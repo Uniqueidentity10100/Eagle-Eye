@@ -3,6 +3,10 @@
 A checkpoint is enough to continue a run: model, optimizer, AMP scaler,
 step, cosine schedule, and the Python / NumPy / torch RNG. The git commit
 and seed are stored beside those tensors so a results row can name the run.
+
+Resume reads step, epoch, batch, optimizer, schedule, and RNG from
+``last.pt`` only. ``progress.json`` is a status file and can be ahead of
+the checkpoint after a crash between a step and the next save.
 """
 
 from __future__ import annotations
@@ -19,6 +23,18 @@ log = logging.getLogger(__name__)
 
 
 def prepare_checkpoint_dir(preferred: str, fallback: Path) -> Path:
+    """Return a writable checkpoint directory, falling back if the preferred path fails.
+
+    Scratch on Explorer can be missing or full. A local ``outputs/checkpoints``
+    fallback keeps a dummy or debug run from dying on mkdir.
+
+    Args:
+        preferred (str): Configured checkpoint directory, often on scratch.
+        fallback (Path): Directory to use when ``preferred`` is not writable.
+
+    Returns:
+        Path: Directory that accepted a write probe.
+    """
     path = Path(preferred)
     try:
         path.mkdir(parents=True, exist_ok=True)
@@ -33,7 +49,18 @@ def prepare_checkpoint_dir(preferred: str, fallback: Path) -> Path:
 
 
 def git_commit(repo: Path | None = None) -> str:
-    """HEAD of this repo, or ``unknown`` when git is not available."""
+    """HEAD of this repo, or ``unknown`` when git is not available.
+
+    Results rows have to name the commit that produced a checkpoint. A
+    missing git binary should not stop training, so the fallback is a
+    literal ``unknown``.
+
+    Args:
+        repo (Path | None): Repository root. Defaults to the parent of ``utils``.
+
+    Returns:
+        str: Full commit hash, or ``unknown``.
+    """
     root = repo or Path(__file__).resolve().parents[1]
     try:
         return subprocess.check_output(
@@ -47,6 +74,11 @@ def git_commit(repo: Path | None = None) -> str:
 
 
 def capture_rng_state() -> dict:
+    """Snapshot Python, NumPy, torch CPU, and CUDA RNG for a later resume.
+
+    Returns:
+        dict: Keys ``python``, ``numpy``, ``torch``, and optionally ``cuda``.
+    """
     state = {
         "python": random.getstate(),
         "numpy": np.random.get_state(),
@@ -58,11 +90,27 @@ def capture_rng_state() -> dict:
 
 
 def _cpu_byte_rng(tensor) -> torch.Tensor:
-    """RNG restore needs a CPU ByteTensor. torch.load(map_location=cuda) moves it."""
+    """RNG restore needs a CPU ByteTensor. torch.load(map_location=cuda) moves it.
+
+    ``torch.set_rng_state`` rejects a CUDA tensor and a non-uint8 dtype.
+    Loading with ``map_location=cuda`` moves every ByteTensor onto the GPU,
+    so restore has to copy back to CPU uint8 first.
+
+    Args:
+        tensor: RNG state tensor, possibly on CUDA or a non-byte dtype.
+
+    Returns:
+        torch.Tensor: CPU tensor of dtype uint8.
+    """
     return tensor.cpu().to(torch.uint8)
 
 
 def restore_rng_state(state: dict) -> None:
+    """Restore Python, NumPy, torch, and CUDA RNG from a checkpoint snapshot.
+
+    Args:
+        state (dict): Mapping produced by ``capture_rng_state``. Empty is a no-op.
+    """
     if not state:
         return
     random.setstate(state["python"])
@@ -83,6 +131,22 @@ def save_checkpoint(
     git_commit_hash: str | None = None,
     seed: int | None = None,
 ) -> None:
+    """Write model, optimizer, scaler, counters, config, and RNG to ``path``.
+
+    The cosine horizon is stored with the weights so a later chunk that
+    asks for a different ``--steps`` still follows the original schedule.
+
+    Args:
+        path (Path): Destination file, usually ``last.pt``.
+        model: Module whose ``state_dict`` is saved.
+        optimizer: Optimizer whose ``state_dict`` is saved.
+        scaler: AMP GradScaler whose ``state_dict`` is saved.
+        progress (dict): ``epoch``, ``batch_in_epoch``, and ``step``.
+        cfg (dict): Config snapshot stored beside the tensors.
+        schedule (dict | None): Cosine horizon and rates, or None.
+        git_commit_hash (str | None): Commit recorded for the results row.
+        seed (int | None): Training seed recorded for the results row.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "model": model.state_dict(),
@@ -110,6 +174,18 @@ def save_checkpoint(
 
 
 def load_checkpoint(path: Path, map_location) -> dict:
+    """Load a checkpoint dict and require the resume keys.
+
+    ``weights_only=False`` is required because the payload holds Python and
+    NumPy RNG tuples, not only tensors. Older torch builds lack that flag.
+
+    Args:
+        path (Path): Checkpoint file.
+        map_location: Device or string passed to ``torch.load``.
+
+    Returns:
+        dict: Checkpoint payload including model, optimizer, scaler, and counters.
+    """
     try:
         state = torch.load(path, map_location=map_location, weights_only=False)
     except TypeError:
@@ -122,6 +198,22 @@ def load_checkpoint(path: Path, map_location) -> dict:
 
 
 def restore_checkpoint(path: Path, model, optimizer, scaler, map_location) -> dict:
+    """Load ``path`` into the live model, optimizer, and scaler, then restore RNG.
+
+    Callers take step, epoch, and batch from the returned dict. Those
+    counters, the optimizer, the schedule, and the RNG come from this
+    file only, never from ``progress.json``.
+
+    Args:
+        path (Path): Checkpoint file, usually ``last.pt``.
+        model: Module that receives the saved weights.
+        optimizer: Optimizer that receives the saved state.
+        scaler: AMP GradScaler that receives the saved state.
+        map_location: Device passed through to ``torch.load``.
+
+    Returns:
+        dict: Full checkpoint payload, including counters and optional schedule.
+    """
     # map_location moves every tensor, including the CPU RNG ByteTensors.
     # Model weights are copied into parameters that already live on the
     # training device. Optimizer.load_state_dict casts Adam state onto each

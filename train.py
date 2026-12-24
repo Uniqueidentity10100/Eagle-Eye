@@ -9,6 +9,11 @@ a stop flag. The current iteration finishes, then the consistent state is
 saved and the process exits 2, which is not a failed run: the next chunk
 resumes. Reaching ``train.steps`` or the end of the epoch loop writes
 ``DONE`` and exits 0.
+
+Resume reads step, epoch, batch, optimizer, schedule, and RNG from
+``last.pt`` only, never from ``progress.json``. Full trainval uses a
+500-step warmup to 2e-4, then cosine decay to 1e-6 at step 35180.
+``save_every`` 1000 bounds how much work a hard kill can lose.
 """
 
 from __future__ import annotations
@@ -48,6 +53,12 @@ log = logging.getLogger("train")
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse the training command line.
+
+    Returns:
+        argparse.Namespace: Config path, dummy-loop flags, optional step cap,
+        and whether to ignore ``last.pt``.
+    """
     parser = argparse.ArgumentParser(description="Train the nuScenes LSS BEV model")
     parser.add_argument("--config", default="configs/default.yaml")
     parser.add_argument("--dummy", action="store_true", help="Train on synthetic batches; no nuScenes files")
@@ -58,12 +69,33 @@ def parse_args() -> argparse.Namespace:
 
 
 def make_scaler(enabled: bool):
+    """Build a CUDA gradient scaler, or a disabled one for bf16.
+
+    bf16 does not need loss scaling. Phase 2 and Phase 3 pass ``enabled=False``
+    when ``amp_dtype`` is bf16, so the scaler is a no-op.
+
+    Args:
+        enabled (bool): Whether the scaler multiplies the loss.
+
+    Returns:
+        GradScaler: Torch AMP scaler for this process.
+    """
     if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
         return torch.amp.GradScaler("cuda", enabled=enabled)
     return torch.cuda.amp.GradScaler(enabled=enabled)
 
 
 def autocast(enabled: bool, dtype: torch.dtype | None = None):
+    """CUDA autocast context. Phase 2 and Phase 3 pass bfloat16.
+
+    Args:
+        enabled (bool): True only when AMP is on and the device is CUDA.
+        dtype (torch.dtype | None): Autocast dtype. ``None`` keeps the
+            torch default, which is float16 on the older API.
+
+    Returns:
+        Context manager that casts eligible CUDA ops.
+    """
     if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
         kwargs = {"device_type": "cuda", "enabled": enabled}
         if dtype is not None:
@@ -73,6 +105,18 @@ def autocast(enabled: bool, dtype: torch.dtype | None = None):
 
 
 def maybe_wandb(cfg: dict, dummy: bool):
+    """Start a wandb run, or return None for dummy and disabled configs.
+
+    GPU nodes may lack outbound internet. ``ensure_wandb_mode`` then sets
+    offline mode so training still runs. Sync later from the login node.
+
+    Args:
+        cfg (dict): Loaded config. Reads ``wandb.enabled`` and ``wandb.project``.
+        dummy (bool): Dummy loops skip wandb.
+
+    Returns:
+        The wandb run, or None.
+    """
     if dummy or not cfg["wandb"]["enabled"]:
         return None
     from utils.wandb_net import ensure_wandb_mode
@@ -101,6 +145,24 @@ def run_step(
     grad_clip: float | None = None,
     amp_dtype: torch.dtype | None = None,
 ):
+    """One optimizer step: forward, loss, backward, optional clip, step.
+
+    Args:
+        model: BEV model. Forward returns logits ``(B, 2, H, W)``.
+        optimizer: AdamW over ``model.parameters()``.
+        scaler: AMP scaler. Disabled for bf16.
+        batch: Tuple ``(images, intrinsics, extrinsics, target)``.
+            Phase 3 images are ``(B, 6, 3, H, W)`` float in ``[0, 1]``.
+            Target is ``(B, 2, 200, 200)``.
+        device: CUDA or CPU.
+        amp (bool): Enable autocast.
+        criterion: ``BEVLoss`` for tracked runs, or None for plain BCE.
+        grad_clip (float | None): Max grad norm. Phase 2 and Phase 3 use 1.0.
+        amp_dtype (torch.dtype | None): Autocast dtype.
+
+    Returns:
+        tuple: Detached scalar loss and detached logits.
+    """
     images, intrinsics, extrinsics, target = batch
     images = images.to(device, non_blocking=True)
     intrinsics = intrinsics.to(device, non_blocking=True)
@@ -110,6 +172,7 @@ def run_step(
     with autocast(amp, amp_dtype):
         logits = model(images, intrinsics, extrinsics)
         if criterion is None:
+            # Phase 1 keeps unweighted BCE with logits on both channels.
             loss = F.binary_cross_entropy_with_logits(logits, target)
         else:
             loss = criterion(logits, target)
@@ -126,6 +189,22 @@ def run_step(
 
 
 def apply_schedule(optimizer, step: int, total_steps: int, warmup_steps: int, base_lr: float, min_lr: float) -> float:
+    """Write the warmup-cosine learning rate onto every optimizer group.
+
+    Full trainval uses 500 warmup steps to 2e-4, then cosine decay to 1e-6
+    at step 35180. ``step`` is the global step restored from ``last.pt``.
+
+    Args:
+        optimizer: Optimizer whose param groups receive the new lr.
+        step (int): Zero-based global step about to run.
+        total_steps (int): Schedule horizon stored in the checkpoint.
+        warmup_steps (int): Linear warmup length.
+        base_lr (float): Peak learning rate.
+        min_lr (float): Cosine floor.
+
+    Returns:
+        float: Learning rate applied to this step.
+    """
     lr = cosine_warmup_lr(step, total_steps, warmup_steps, base_lr, min_lr)
     for group in optimizer.param_groups:
         group["lr"] = lr
@@ -133,6 +212,19 @@ def apply_schedule(optimizer, step: int, total_steps: int, warmup_steps: int, ba
 
 
 def log_prediction(run, step: int, every: int, images, target, logits) -> None:
+    """Log a camera / label / prediction panel to wandb every ``every`` steps.
+
+    The panel uses the first camera of the first sample. The BEV tiles are
+    display-flipped inside ``prediction_panel``. Stored labels are not flipped.
+
+    Args:
+        run: wandb run, or None.
+        step (int): Global step before the counter increments.
+        every (int): Log interval. ``log_images_every`` in the config.
+        images: Batch images. Only ``images[0, 0]`` is drawn, shape ``(3, H, W)``.
+        target: Batch labels ``(B, 2, H, W)``.
+        logits: Batch logits ``(B, 2, H, W)``.
+    """
     if run is None or every <= 0 or step % every != 0:
         return
     panel = prediction_panel(
@@ -146,15 +238,38 @@ def log_prediction(run, step: int, every: int, images, target, logits) -> None:
 
 
 def write_json(path: Path, payload: dict) -> None:
+    """Write ``payload`` as indented JSON, creating the parent directory.
+
+    Args:
+        path (Path): Destination file.
+        payload (dict): JSON-serializable record.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
 def now_iso() -> str:
+    """Local timestamp with offset, used in run, progress, and DONE files.
+
+    Returns:
+        str: ISO-8601 time to the second.
+    """
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def write_progress(path: Path, progress: dict, cfg: dict, commit: str) -> None:
+    """Write the per-step status file. Resume does not read this file.
+
+    ``progress.json`` can sit ahead of ``last.pt`` because it is written every
+    step, while the checkpoint is written every ``save_every`` steps. Status
+    tools display it. The restart position comes from ``last.pt`` only.
+
+    Args:
+        path (Path): ``progress.json`` in the checkpoint directory.
+        progress (dict): Current step, epoch, batch, loss, and IoU fields.
+        cfg (dict): Loaded config. The seed is copied into the status file.
+        commit (str): Git commit recorded when the run started.
+    """
     payload = {
         "step": int(progress["step"]),
         "epoch": int(progress["epoch"]),
@@ -173,6 +288,12 @@ def write_progress(path: Path, progress: dict, cfg: dict, commit: str) -> None:
 
 
 def mark_done(path: Path, progress: dict) -> None:
+    """Write ``DONE`` so later chunks exit and the finishing chunk can release eval.
+
+    Args:
+        path (Path): ``DONE`` path in the checkpoint directory.
+        progress (dict): Final step and epoch.
+    """
     write_json(
         path,
         {
@@ -184,6 +305,13 @@ def mark_done(path: Path, progress: dict) -> None:
 
 
 def main() -> None:
+    """Train until the step budget, the epoch budget, a signal, or ``--max-steps``.
+
+    Resume restores model, optimizer, scaler, schedule, and RNG from
+    ``last.pt``. SIGTERM and SIGINT set a flag; the save runs after the
+    current iteration's counters match the optimizer update, then the
+    process exits 2.
+    """
     args = parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = load_config(args.config)
@@ -288,6 +416,12 @@ def main() -> None:
     progress_path = ckpt_dir / "progress.json"
 
     def schedule_payload() -> dict | None:
+        """Schedule fields stored in ``last.pt``, or None before the horizon is known.
+
+        Returns:
+            dict | None: ``total_steps``, ``warmup_steps``, ``base_lr``, and
+            ``min_lr``. A resumed run keeps the original horizon.
+        """
         total = schedule_total["value"]
         if not total or int(total) < 1:
             return None
@@ -299,6 +433,11 @@ def main() -> None:
         }
 
     def persist(path: Path) -> None:
+        """Save a full checkpoint and refresh ``progress.json``.
+
+        Args:
+            path (Path): ``last.pt`` or an epoch checkpoint path.
+        """
         save_checkpoint(
             path,
             model,
@@ -325,6 +464,12 @@ def main() -> None:
     stop = {"requested": False, "signum": None}
 
     def handle_signal(signum, _frame) -> None:
+        """Record SIGTERM or SIGINT and let the current iteration finish.
+
+        Args:
+            signum (int): Signal number. SLURM walltime and ``scancel`` send SIGTERM.
+            _frame: Unused interpreter frame from the signal module.
+        """
         # Do not save or exit here. A signal can arrive between optimizer.step()
         # and the progress counters, and a mid-iteration checkpoint would resume
         # one step behind the weights. The training loop saves after the
@@ -341,6 +486,12 @@ def main() -> None:
         )
 
     def stop_if_requested() -> None:
+        """Save ``last.pt`` and exit 2 when a signal is pending.
+
+        Called only after the iteration counters match the optimizer update,
+        so the checkpoint step and the weights describe the same step.
+        Exit 2 tells the chunk script to resume rather than write STOP.
+        """
         if not stop["requested"]:
             return
         persist(last_path)
@@ -493,6 +644,8 @@ def main() -> None:
                     progress["vehicle_iou"] = float(scores[0])
                     progress["drivable_iou"] = float(scores[1])
                     image_hw = (int(batch_tensors[0].shape[-2]), int(batch_tensors[0].shape[-1]))
+                    # One camera: front wedge. Six cameras: union of the wedges.
+                    # Full-grid IoU stays the headline; this mask is the companion.
                     if batch_tensors[0].shape[1] == 1:
                         visible = frustum_mask(
                             batch_tensors[1][:, 0].to(device),
@@ -534,6 +687,8 @@ def main() -> None:
                 progress["epoch"] = epoch
                 ran += 1
                 write_progress(progress_path, progress, cfg, provenance_commit)
+                # save_every 1000 bounds a hard kill to about 1000 steps.
+                # A handled SIGTERM still saves immediately after this step.
                 if progress["step"] % save_every == 0:
                     persist(last_path)
                 # Counters now match the optimizer update. A pending walltime

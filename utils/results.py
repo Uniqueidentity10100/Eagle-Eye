@@ -1,4 +1,11 @@
-"""Append one eval run to results/results.md and write a JSON snapshot."""
+"""Append one eval run to results/results.md and write a JSON snapshot.
+
+The markdown table is the human record. Each row keeps the git commit and
+seed so a later reader can match the number to a checkpoint. Full-grid
+IoU at threshold 0.5 is the headline; visible IoU, distance bands, and
+condition slices sit beside it. Best-threshold columns are a val
+diagnostic, not the headline.
+"""
 
 from __future__ import annotations
 
@@ -46,6 +53,14 @@ Distance bands and day/night/rain are full-grid slices. Rain is not exclusive of
 
 
 def _cell(value) -> str:
+    """Format one markdown cell, leaving missing values blank.
+
+    Args:
+        value: Number, string, or None from the eval payload.
+
+    Returns:
+        str: Cell text. Floats use four decimals. Pipes become slashes.
+    """
     if value is None:
         return ""
     if isinstance(value, float):
@@ -54,6 +69,14 @@ def _cell(value) -> str:
 
 
 def _commit_cell(payload: dict) -> str:
+    """Shorten the recorded git hash to 12 characters for the table.
+
+    Args:
+        payload (dict): Eval payload that may contain ``commit``.
+
+    Returns:
+        str: Twelve-character prefix, or empty when the hash is missing.
+    """
     text = str(payload.get("commit") or "")
     if not text or text == "None":
         return ""
@@ -61,6 +84,18 @@ def _commit_cell(payload: dict) -> str:
 
 
 def result_row(payload: dict) -> str:
+    """Render one eval payload as a markdown table row.
+
+    ``@0.5`` columns are the headline. Best-threshold cells are the val
+    diagnostic written as ``iou@threshold``.
+
+    Args:
+        payload (dict): Eval snapshot with IoU, visible IoU, best
+            threshold, distance bands, condition slices, commit, and seed.
+
+    Returns:
+        str: One markdown row ending in a newline.
+    """
     iou = payload["iou_0.5"]
     visible = payload.get("iou_visible_0.5") or {}
     best = payload["best_threshold"]
@@ -68,6 +103,15 @@ def result_row(payload: dict) -> str:
     condition = payload.get("condition_iou_0.5") or {}
 
     def condition_cell(name: str, cls: str) -> str:
+        """Read one day/night/rain IoU, or blank when that slice is missing.
+
+        Args:
+            name (str): Slice name, one of ``day``, ``night``, ``rain``.
+            cls (str): Class name, ``vehicle`` or ``drivable``.
+
+        Returns:
+            str: Formatted cell text.
+        """
         block = condition.get(name) or {}
         return _cell(block.get(cls))
 
@@ -98,6 +142,15 @@ def result_row(payload: dict) -> str:
 
 
 def write_results(directory: Path, payload: dict) -> tuple[Path, Path]:
+    """Write a timestamped JSON snapshot and append one markdown row.
+
+    Args:
+        directory (Path): Results directory, usually ``results``.
+        payload (dict): Eval snapshot passed through to ``result_row``.
+
+    Returns:
+        tuple[Path, Path]: JSON path and ``results.md`` path.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     name = str(payload.get("run") or "eval").replace("/", "-")
@@ -112,7 +165,12 @@ def write_results(directory: Path, payload: dict) -> tuple[Path, Path]:
 
 
 def write_results_table(path: Path, payloads: list[dict]) -> None:
-    """Rewrite the markdown table from the two Phase 2 eval JSON files."""
+    """Rewrite the markdown table from the two Phase 2 eval JSON files.
+
+    Args:
+        path (Path): Destination markdown file.
+        payloads (list[dict]): Eval snapshots in the order they should appear.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     body = PREAMBLE + HEADER + "".join(result_row(payload) for payload in payloads)
     path.write_text(body)
