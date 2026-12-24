@@ -57,14 +57,19 @@ def capture_rng_state() -> dict:
     return state
 
 
+def _cpu_byte_rng(tensor) -> torch.Tensor:
+    """RNG restore needs a CPU ByteTensor. torch.load(map_location=cuda) moves it."""
+    return tensor.cpu().to(torch.uint8)
+
+
 def restore_rng_state(state: dict) -> None:
     if not state:
         return
     random.setstate(state["python"])
     np.random.set_state(state["numpy"])
-    torch.set_rng_state(state["torch"])
+    torch.set_rng_state(_cpu_byte_rng(state["torch"]))
     if state.get("cuda") and torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(state["cuda"])
+        torch.cuda.set_rng_state_all([_cpu_byte_rng(item) for item in state["cuda"]])
 
 
 def save_checkpoint(
@@ -117,6 +122,12 @@ def load_checkpoint(path: Path, map_location) -> dict:
 
 
 def restore_checkpoint(path: Path, model, optimizer, scaler, map_location) -> dict:
+    # map_location moves every tensor, including the CPU RNG ByteTensors.
+    # Model weights are copied into parameters that already live on the
+    # training device. Optimizer.load_state_dict casts Adam state onto each
+    # parameter's device. The cosine schedule is restored later as Python
+    # numbers, not as a device tensor. RNG restore moves those states back
+    # to CPU uint8.
     state = load_checkpoint(path, map_location)
     try:
         model.load_state_dict(state["model"])

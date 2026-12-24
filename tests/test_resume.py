@@ -72,6 +72,39 @@ def test_rng_capture_roundtrip():
     torch.testing.assert_close(torch.randn(4), expected)
 
 
+class _MappedRngTensor:
+    """Stand-in for an RNG tensor that torch.load moved off a CPU ByteTensor.
+
+    restore_rng_state has to call .cpu() and then cast to uint8. Passing this
+    object straight to torch.set_rng_state is the old failure.
+    """
+
+    def __init__(self, tensor: torch.Tensor):
+        self._tensor = tensor.detach().to(dtype=torch.int16).cpu()
+        self.cpu_calls = 0
+
+    def cpu(self) -> torch.Tensor:
+        self.cpu_calls += 1
+        return self._tensor.cpu()
+
+
+def test_restore_rng_state_accepts_non_byte_tensors():
+    torch.manual_seed(0)
+    torch.randn(3)
+    saved = capture_rng_state()
+    expected = torch.randn(4)
+    mapped = dict(saved)
+    mapped["torch"] = _MappedRngTensor(saved["torch"])
+    if saved.get("cuda"):
+        mapped["cuda"] = [_MappedRngTensor(item) for item in saved["cuda"]]
+    torch.manual_seed(1)
+    restore_rng_state(mapped)
+    torch.testing.assert_close(torch.randn(4), expected)
+    assert mapped["torch"].cpu_calls == 1
+    if saved.get("cuda"):
+        assert all(item.cpu_calls == 1 for item in mapped["cuda"])
+
+
 def test_interrupted_run_matches_uninterrupted(tmp_path):
     """One process stopped after a step, then resumed, matches a single 3-step run.
 
