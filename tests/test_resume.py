@@ -102,6 +102,57 @@ def test_interrupted_run_matches_uninterrupted(tmp_path):
     assert not (split / "DONE").exists()
 
 
+def test_progress_json_ahead_of_last_pt_does_not_change_resume(tmp_path):
+    """progress.json is status only. Resume step, epoch, batch, optimizer, and RNG come from last.pt."""
+    _train(tmp_path, ["--steps", "2", "--max-steps", "2", "--no-resume"])
+    saved = _load(tmp_path)
+    assert saved["step"] == 2
+    progress_path = tmp_path / "progress.json"
+    progress = json.loads(progress_path.read_text())
+    progress["step"] = 99
+    progress["epoch"] = 7
+    progress["batch_in_epoch"] = 50
+    progress_path.write_text(json.dumps(progress) + "\n")
+
+    env = os.environ.copy()
+    env["CHECKPOINT_DIR"] = str(tmp_path)
+    env["PYTHONUNBUFFERED"] = "1"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "train.py",
+            "--config",
+            "configs/phase2_debug.yaml",
+            "--dummy",
+            "--steps",
+            "1",
+            "--max-steps",
+            "1",
+        ],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    output = result.stdout + result.stderr
+    assert "progress.json is not a checkpoint" in output
+    assert "step=2" in output
+    resumed = _load(tmp_path)
+    assert resumed["step"] == 3
+    assert resumed["epoch"] == saved["epoch"]
+    assert resumed["batch_in_epoch"] == saved["batch_in_epoch"]
+    assert resumed["schedule"]["total_steps"] == saved["schedule"]["total_steps"]
+    optimizer_steps = [
+        int(slot["step"])
+        for slot in resumed["optimizer"]["state"].values()
+        if "step" in slot
+    ]
+    assert optimizer_steps
+    assert all(step == resumed["step"] for step in optimizer_steps)
+    assert resumed.get("rng")
+
+
 def test_sigterm_saves_and_exits_2(tmp_path):
     env = os.environ.copy()
     env["CHECKPOINT_DIR"] = str(tmp_path)
@@ -278,6 +329,9 @@ def test_launcher_and_status_scripts_parse():
     assert "STOP" in train_script
     assert "afterany" in train_script
     assert "exit 2" in train_script or 'exit "${code}"' in train_script
+    assert "-eq 143" in train_script
+    assert "-eq 137" in train_script
+    assert "do not write STOP" in train_script
     for name in (
         "scripts/run_phase2_full.sh",
         "scripts/status_phase2.sh",

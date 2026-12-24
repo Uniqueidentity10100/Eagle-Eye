@@ -18,11 +18,12 @@
 # Mail goes to LSS_MAIL_USER, or ${USER}@northeastern.edu. Pass --mail-user
 # at submit time; #SBATCH lines do not expand shell variables.
 #
-# Walltime sends SIGTERM. train.py saves last.pt and exits 2. That is a
-# resume, not a failure: the next chunk starts. Any other non-zero exit
-# writes STOP and cancels a self-submitted successor. DONE means the step
-# count (or the epoch cap) is finished. The chunk that writes DONE retargets
-# that run's eval onto itself and cancels the spare chunks.
+# Walltime and an external cancel send SIGTERM. train.py saves last.pt and
+# exits 2. That is a resume, not a failure: the next chunk starts. A hard
+# kill leaves the last save_every checkpoint and also resumes. Any other
+# non-zero exit writes STOP and cancels a self-submitted successor. DONE
+# means the step count (or the epoch cap) is finished. The chunk that writes
+# DONE retargets that run's eval onto itself and cancels the spare chunks.
 #
 # Stop a direct chain with scancel on CHAIN_JOB, or: touch $CHECKPOINT_DIR/STOP
 
@@ -120,10 +121,28 @@ if [[ "${PHASE2_EXTERNAL_CHAIN:-0}" != "1" ]]; then
   fi
 fi
 
+# SLURM cancel sends SIGTERM to the job. Keep the shell alive so train.py can
+# finish the current step, save last.pt, and exit 2. A hard kill still leaves
+# the last save_every checkpoint, and the next chunk must resume from that.
+train_pid=""
+trap 'if [[ -n "${train_pid}" ]]; then kill -TERM "${train_pid}" 2>/dev/null || true; fi' TERM INT
+
 set +e
-"${LSS_PYTHON}" train.py --config "${LSS_CONFIG}"
-code=$?
+"${LSS_PYTHON}" train.py --config "${LSS_CONFIG}" &
+train_pid=$!
+code=0
+while true; do
+  wait "${train_pid}"
+  code=$?
+  # wait returns 128+signal when the shell trap interrupts it. Keep waiting
+  # until train.py has exited, so a cancel can finish the last.pt save.
+  if kill -0 "${train_pid}" 2>/dev/null; then
+    continue
+  fi
+  break
+done
 set -e
+trap - TERM INT
 
 if [[ -f "${CHECKPOINT_DIR}/DONE" ]]; then
   echo "Reached the configured step count."
@@ -134,9 +153,10 @@ if [[ -f "${CHECKPOINT_DIR}/DONE" ]]; then
   exit 0
 fi
 
-# 0 without DONE should not happen. 2 is the walltime signal. Either way the
-# next chunk resumes and this is not treated as a broken run.
-if [[ "${code}" -eq 0 || "${code}" -eq 2 ]]; then
+# 0 without DONE should not happen. 2 is the handled walltime or cancel signal.
+# 130, 137, and 143 are SIGINT, SIGKILL, and SIGTERM. An external cancel is a
+# resume, not a failed run: do not write STOP.
+if [[ "${code}" -eq 0 || "${code}" -eq 2 || "${code}" -eq 130 || "${code}" -eq 137 || "${code}" -eq 143 ]]; then
   echo "Chunk exit ${code} without DONE. The next job resumes from last.pt."
   exit "${code}"
 fi

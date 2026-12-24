@@ -260,6 +260,8 @@ def main() -> None:
     schedule_total = {"value": None}
     sched = {"warmup_steps": warmup_steps, "base_lr": base_lr, "min_lr": min_lr}
     progress = {"epoch": 0, "batch_in_epoch": 0, "step": 0}
+    # progress.json is a per-step status file. It can be ahead of last.pt.
+    # Resume position, optimizer, schedule, and RNG come from last.pt only.
     if last_path.is_file() and not args.no_resume:
         state = restore_checkpoint(last_path, model, optimizer, scaler, device)
         progress = {
@@ -267,6 +269,7 @@ def main() -> None:
             "batch_in_epoch": int(state["batch_in_epoch"]),
             "step": int(state["step"]),
         }
+        log.info("resume state comes from %s; progress.json is not a checkpoint", last_path)
         saved_schedule = state.get("schedule") or {}
         if int(saved_schedule.get("total_steps") or 0) > 0:
             schedule_total["value"] = int(saved_schedule["total_steps"])

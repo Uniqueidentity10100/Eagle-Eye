@@ -199,8 +199,10 @@ It then submits:
    and view-transformer training (`configs/phase2_view.yaml` →
    `/scratch/$USER/lss-phase2-view`) at the same time, after the cache.
 3. Three 8-hour chunks per run, chained with `afterany`. A walltime signal
-   saves `last.pt` and exits 2, and the next chunk resumes. A real failure
-   writes `STOP` and the later chunks exit instead of resubmitting.
+   or an external cancel saves `last.pt` and exits 2, and the next chunk
+   resumes. A hard kill leaves the last `save_every` checkpoint, and the
+   next chunk still resumes from `last.pt`. A real failure writes `STOP`
+   and the later chunks exit instead of resubmitting.
 4. A gpu-short val eval for each run. The launcher submits it `afterok` the
    last chunk as a fallback. When a chunk writes `DONE`, it retargets that
    eval onto itself and cancels the spare chunks, so eval does not wait for

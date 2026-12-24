@@ -165,6 +165,10 @@ def test_phase3_launchers_check_weights_before_sbatch():
     train = (ROOT / "scripts" / "train_phase3.sbatch").read_text()
     assert "phase2_release_eval.sh" in train
     assert "source scripts/use_lss_python.sh" in train
+    assert "-eq 143" in train
+    assert "-eq 137" in train
+    assert "do not write STOP" in train
+    assert "progress.json" not in train
     debug = (ROOT / "docs" / "phase3.md").read_text()
     assert "sacct" in debug
     assert "report_phase3_release.sh" in debug

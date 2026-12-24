@@ -112,3 +112,14 @@ gpu-short eval, then a collector that appends the Phase 3 row to
 The budget matches Phase 2: batch 16, 35,180 steps, 20 epochs, seed 42, one
 H200. Each step encodes six cameras, so the step time will be higher than the
 Phase 2 0.2 s/step. The three chunks cover that.
+
+Resume reads step, epoch, batch, optimizer, schedule, and RNG from `last.pt`
+only. `progress.json` is the per-step status file and can be ahead of the
+checkpoint. `save_every` is 1000. At about 1 s/step that bounds a hard kill
+to about 17 minutes of redo. Each save is about 9 MB.
+
+An external cancel is a resume. The chunk script keeps the shell alive so
+`train.py` can save `last.pt` and exit 2. A hard kill still leaves the last
+`save_every` checkpoint, and the next `afterany` chunk resumes from that
+file. Cancel does not write `STOP`. If an older chunk already wrote `STOP`
+after a cancel, remove that file before the next chunk can train.

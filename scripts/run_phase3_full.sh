@@ -21,7 +21,7 @@ JOBS_FILE="outputs/slurm/phase3-jobs.txt"
 
 echo "Phase 3 trainval"
 echo "  six cameras, batch 16, 35180 steps, lr 2e-4, one H200"
-echo "  Queuing ${CHUNKS} chained 8-hour jobs so a walltime can resume."
+echo "  Queuing ${CHUNKS} chained 8-hour jobs so a walltime or cancel can resume."
 echo "  This script only submits jobs. It does not train on this node."
 echo "  Mail: ${MAIL_USER}"
 echo
