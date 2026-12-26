@@ -22,12 +22,33 @@ def frustum_points(
     image_hw: tuple[int, int],
 ) -> torch.Tensor:
     """Ego-frame points with shape (B, N, D, H, W, 3)."""
+    device = intrinsics.device
+    # Geometry stays fp32. CUDA bf16 autocast otherwise rounds the camera
+    # matmul, and at 32-64 m the bf16 step is 0.25 m, half a BEV cell.
+    device_type = "cuda" if device.type == "cuda" else "cpu"
+    with torch.autocast(device_type=device_type, enabled=False):
+        return _frustum_points_fp32(
+            intrinsics.float(),
+            extrinsics.float(),
+            depth_bins.float(),
+            feature_hw,
+            image_hw,
+        )
+
+
+def _frustum_points_fp32(
+    intrinsics: torch.Tensor,
+    extrinsics: torch.Tensor,
+    depth_bins: torch.Tensor,
+    feature_hw: tuple[int, int],
+    image_hw: tuple[int, int],
+) -> torch.Tensor:
     feat_h, feat_w = feature_hw
     image_h, image_w = image_hw
     batch, cameras, _, _ = intrinsics.shape
     bins = int(depth_bins.shape[0])
     device = intrinsics.device
-    dtype = intrinsics.dtype
+    dtype = torch.float32
     rows = (torch.arange(feat_h, device=device, dtype=dtype) + 0.5) * (image_h / feat_h)
     cols = (torch.arange(feat_w, device=device, dtype=dtype) + 0.5) * (image_w / feat_w)
     grid_v, grid_u = torch.meshgrid(rows, cols, indexing="ij")
@@ -63,8 +84,11 @@ def splat_to_bev(
     rows, cols = grid_size(x_bound, y_bound)
     x_min, _, dx = (float(value) for value in x_bound)
     y_min, _, dy = (float(value) for value in y_bound)
-    row = torch.floor((points[..., 0] - x_min) / dx).long()
-    col = torch.floor((points[..., 1] - y_min) / dy).long()
+    device_type = "cuda" if points.device.type == "cuda" else "cpu"
+    with torch.autocast(device_type=device_type, enabled=False):
+        xy = points.float()
+        row = torch.floor((xy[..., 0] - x_min) / dx).long()
+        col = torch.floor((xy[..., 1] - y_min) / dy).long()
     valid = (row >= 0) & (row < rows) & (col >= 0) & (col < cols)
     flat = features.permute(0, 2, 1, 3, 4, 5).reshape(batch, channels, -1)
     flat = flat * valid.reshape(batch, 1, -1).to(flat.dtype)
