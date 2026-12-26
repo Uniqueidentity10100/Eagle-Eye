@@ -44,7 +44,7 @@ export TORCH_HOME=/scratch/$USER/torch
 From the repo root on the login node:
 
 ```bash
-git checkout phase3-lss
+git checkout phase-3
 git rev-parse HEAD
 bash scripts/run_phase3_debug.sh
 ```
@@ -105,13 +105,14 @@ bash scripts/run_phase3_full.sh
 The launcher calls the bash-only `scripts/check_pretrained_weights.sh` before
 any `sbatch`, then `tools/check_label_cache.py`. It reuses the Phase 2
 trainval label cache. A complete manifest means every trainval sample hits
-that cache. Training is three 8-hour chunks, then
+that cache. Training is five 8-hour chunks, then
 gpu-short eval, then a collector that appends the Phase 3 row to
-`results/results.md` and leaves the Phase 2 rows in place.
+`results/results.md` and leaves the other rows in place. The finished
+Phase 3 run used three chunks and needed all of them after two cancels.
 
 The budget matches Phase 2: batch 16, 35,180 steps, 20 epochs, seed 42, one
-H200. Each step encodes six cameras, so the step time will be higher than the
-Phase 2 0.2 s/step. The three chunks cover that.
+H200. Each step encodes six cameras. The finished run took about 1.1 s/step, so
+five 8-hour chunks cover the budget and leave room if the cluster cancels a job.
 
 Resume reads step, epoch, batch, optimizer, schedule, and RNG from `last.pt`
 only. `progress.json` is the per-step status file and can be ahead of the

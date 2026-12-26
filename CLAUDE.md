@@ -14,8 +14,8 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 ### Phases
 1. Setup + data sanity check: DONE
 2. Front-camera baselines (backward IPM, MLP view transformer): DONE. Full trainval on Explorer, commit `45c959ab1e7a`, seed 42, eval on `v1.0-trainval/val` (6019 samples).
-3. Full 6-camera LSS model: overfit and eval-release debug done. Full trainval not yet launched.
-4. Ablations (cameras, backbone, resolution)
+3. Full 6-camera LSS model: DONE. Full trainval on Explorer, 35,180 steps, seed 42, eval on `v1.0-trainval/val` (6019 samples).
+4. Ablations (cameras, backbone, resolution). Branch `phase-4` starts from `phase-3` at `a8b0fbe`.
 5. Temporal fusion (warp past BEV features with ego-motion)
 6. Failure mining (night/rain/crowded, distance bands)
 7. ONNX / TensorRT FP16 + INT8 optimization
@@ -24,11 +24,12 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 ## Repo
 - GitHub: https://github.com/Uniqueidentity10100/Eagle-Eye
 - Object format: SHA-1 (40-char hashes). On Explorer, `git rev-parse --show-object-format` prints `sha1`.
-- Working branch: `phase3-lss` (from main after PR #1).
+- Working branch: `phase-4` (from `phase-3` at `a8b0fbe`). `phase-3` is the finished Phase 3 commit. `phase-3-docs` holds the annotated Phase 3 walkthrough. Do not rewrite `phase-3` or `main`.
 - Every result row must record git commit, config, and seed.
 
 ## Conventions (do not break)
 - Stored BEV grid (`.npz` labels): row increases with ego forward, column increases with ego left. A point 10 m forward, 5 m left = row 120, column 110. A unit test enforces this.
+- Phase 4 labels and point binning use one rule: cell `i` covers `[min + i * res, min + (i + 1) * res)`, and the pixel center is at `i + 0.5`. Phase 2 and Phase 3 caches rounded polygon vertices and stay on `/scratch/$USER/lss-bev-cache` with `labels.raster: round`.
 - Display only: all viewers (wandb, tools/visualize.py, tools/visualize_alignment.py) flip so forward is up and ego-left is on the left. Never flip the stored labels.
 - Labels verified on real v1.0-mini frames: image-left vehicles at ego-left; drivable mask matches nuScenes ego-aligned map at IoU 0.88–0.91.
 
@@ -53,6 +54,58 @@ Frustum coverage on those 4 overfit samples (image 128×352, d_bound 1–45 m, g
 ResNet-18 in Phase 3 is BN-frozen and weights-trained, same as Phase 2. Conv weights require grad; BatchNorm stays in eval mode and its affine parameters are not trained.
 
 Mini overfit cache: token `39586f9d59004284a7114a68825e8eec` is mini-train sample 1 of the 4 overfit frames. The cache path includes the version, so `v1.0-mini/train/<token>.npz` is a different file from `v1.0-trainval/train/<token>.npz`. The warning prints only the first miss, and the loader is rebuilt every epoch, so the same token repeats. A complete trainval cache does not satisfy a mini config. Phase 3 trainval uses `v1.0-trainval` and the same label spec as Phase 2; `check_label_cache.py` refuses to launch unless that manifest is complete, so a passing check means every trainval sample hits the cache.
+
+## Phase 3 trainval results (seed 42, v1.0-trainval/val, 6019 samples)
+The results row records `11aa216`, the commit at launch. Steps 4000-35180 ran on `a8b0fbe` (resume plumbing only; training math unchanged). No git pull on the cluster between launches.
+
+| run | vehicle@0.5 | drivable@0.5 | vehicle_visible | drivable_visible | vehicle_best | drivable_best | veh 0-20 | veh 20-35 | veh 35-50 | veh day | veh night | veh rain | drv day | drv night | drv rain |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| phase3-lss-resnet18 | 0.2650 | 0.5258 | 0.2724 | 0.5812 | 0.2751@0.60 | 0.5462@0.30 | 0.4107 | 0.2564 | 0.1467 | 0.2665 | 0.2205 | 0.2629 | 0.5276 | 0.4949 | 0.5176 |
+
+LSS paper (Philion and Fidler, ECCV 2020): vehicle IoU 32.07, drivable 72.94. Settings: EfficientNet-B0, images 128×352, grid 200×200 at 0.5 m from -50 to 50, depth 4.0 to 45.0 m step 1.0 m. Phase 3 used ResNet-18, 224×480, depth 1 to 45 m.
+
+Run timeline, one H200, about 1.1 s/step throughout:
+
+| chunk | steps | ended by |
+|---|---|---|
+| 12855948 (old batch script, commit 11aa216) | 0 -> 4180 | system hard kill ("CANCELLED by 0"); last periodic save at 4000; 180 steps redone |
+| 12893785 (commit a8b0fbe) | 4000 -> 23900 | system cancel; SIGTERM at 23:06:31 ET, saved step 23900 at 23:06:32 ET |
+| 12893786 (a8b0fbe) | 23900 -> 32860 | system cancel; SIGTERM at 02:48:36 ET, saved step 32860 at 02:48:37 ET |
+| 12893787 (a8b0fbe) | 32860 -> 35180 | finished, DONE; eval and collect ran automatically |
+
+Diagnostics on all 81 v1.0-mini val samples, CPU bf16 autocast, Phase 3 geometry path:
+- Train and eval enable AMP only on CUDA, and the Phase 3 forward, including frustum and splat indices, ran inside that autocast. IPM already forced fp32 geometry.
+- 56.4851% of in-grid frustum points changed cell (0-20 m 0.550909, 20-35 m 0.565778, 35-50 m 0.585848). Max xy error 0.286419 m. 13505 points left the grid, 4636 entered.
+- Cache raster vs cell-center raster: vehicle IoU 0.749607, drivable 0.955830, vehicle bands 0.753446 / 0.750830 / 0.738133, mean vertex offset 0.499661 cells. Floor binning and cell-center raster agree with row 120, column 110. The cache round path does not.
+- Mini val IoU of the Phase 3 checkpoint: fp32 geometry 0.2765 / 0.4885, Phase 3 bf16 geometry 0.2790 / 0.4889. Cell-center labels move that fp32 score to 0.2805 / 0.4874.
+- Recommendation: the index and label mismatches are large, and the IoU moves are under 0.01. The Phase 3 numbers stand. The fixes go into Phase 4. A Phase 3 rerun is not warranted for these checks. Details: `docs/code_walkthrough.md`.
+
+Trainval diagnostic, on a gpu-short allocation, after `git checkout phase-4`:
+
+```bash
+srun --partition=gpu-short --nodes=1 --ntasks=1 --gres=gpu:h200:1 --cpus-per-task=4 --mem=32G --time=02:00:00 --pty bash
+cd ~/Eagle-Eye
+module load anaconda3/2024.06
+module load cuda/12.1.1
+export PYTHONNOUSERSITE=1
+/scratch/$USER/envs/lss/bin/python tools/diagnose_precision_alignment.py --config configs/phase3_lss.yaml --root /scratch/$USER/nuscenes --version v1.0-trainval --split val --samples 0 --device cuda --autocast bf16
+```
+
+Phase 4 label cache, on a CPU compute node, not the login node. This writes a new directory and leaves the Phase 2/3 cache in place:
+
+```bash
+srun --partition=short --nodes=1 --cpus-per-task=4 --mem=24G --time=02:00:00 --pty bash
+cd ~/Eagle-Eye
+module load anaconda3/2024.06
+export PYTHONNOUSERSITE=1
+export NUSCENES_ROOT=/scratch/$USER/nuscenes
+for split in train val; do
+  for shard in $(seq 0 15); do
+    /scratch/$USER/envs/lss/bin/python tools/precompute_labels.py --config configs/phase4_lss.yaml --split "$split" --shard-index "$shard" --num-shards 16
+  done
+done
+/scratch/$USER/envs/lss/bin/python tools/finalize_label_cache.py --config configs/phase4_lss.yaml
+```
 
 ## Phase 2 trainval results (commit 45c959ab1e7a, seed 42, v1.0-trainval/val, 6019 samples)
 Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM) and 2 h 10 min (view), about 0.2 s/step. Final train-batch visible vehicle IoU for IPM was 0.249 vs 0.288 on val (no overfitting gap). Full table: `results/results.md`.
@@ -88,12 +141,13 @@ Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM)
 - `bash scripts/check_pretrained_weights.sh`: bash-only weight check. Phase 2 and later launchers call this before sbatch. Do not start Python on the login node for this check.
 - `bash scripts/run_phase3_debug.sh`: short 3-chunk chain that checks eval-release on real SLURM.
 - `bash scripts/report_phase3_release.sh`: prints sacct for the spare chunks and the eval start time.
-- `bash scripts/run_phase3_full.sh`: six-camera trainval chain. Calls the weight preflight before any submit.
+- `bash scripts/run_phase3_full.sh`: six-camera trainval chain. Calls the weight preflight before any submit. Checks all six camera directories. Queues 5 chained 8 h chunks, because 35,180 steps at about 1.1 s/step is longer than one slot and Phase 3 used every spare after two cancels.
 - `bash scripts/run_phase3_overfit.sh`: submits the 4-sample, 2000-step overfit on gpu-short.
 
 ## Next steps (where we are now)
-1. Launch `bash scripts/run_phase3_full.sh` on Explorer. The launcher checks the trainval label manifest before submit.
-2. Review val IoU against the Phase 2 IPM baseline.
+1. Run the trainval diagnostic on gpu-short if the cluster numbers should replace the mini check.
+2. Build the Phase 4 cell-center label cache. Do not overwrite `/scratch/$USER/lss-bev-cache`.
+3. Phase 4 ablations start from `configs/phase4_lss.yaml`.
 
 ## Interview log (bugs worth explaining)
 - BN with batch size 2 broke eval (0.277 -> 0.002 IoU). Fix: frozen backbone BN + GroupNorm decoder.
@@ -103,3 +157,8 @@ Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM)
 - GPU nodes have no internet: the pretrained-weight download hung and crashed. Fix: pre-cache weights + preflight check.
 - Job ran the wrong Python, inherited from the launch shell. Fix: absolute interpreter path, PYTHONNOUSERSITE, fail-fast sys.prefix check.
 - Spare walltime chunks blocked eval for hours. Fix: the finishing chunk cancels spares and releases eval.
+- Phase 2: SIGTERM handler saved mid-iteration -> off-by-one checkpoint; fixed with flag + end-of-iteration save. Phase 3: the cluster cancelled the job three times. First: the batch shell died before Python saved (180 steps lost), and the resume crashed because torch.load(map_location=cuda) moved the RNG state to the GPU. Fixes: resume only from last.pt, RNG restored as CPU uint8, batch script forwards SIGTERM and waits for the save. The next two cancellations each saved the exact step in under a second; the run finished across three chunks with zero lost work.
+
+## Harmless leftovers
+- Dummy `fy = fx` in `default_intrinsics` is only for a CPU smoke test with no calibration. Training and eval pass the real intrinsic.
+- Map rings are lifted at global z = 0, the nuScenes 2D map convention. A 1 degree pitch moves a 50 m point by under 1 m, and the drivable labels already matched the ego-aligned map at IoU 0.88-0.91.
