@@ -438,3 +438,53 @@ were changed.
   Eval does not restore RNG, so the CUDA RNG move that broke training resume
   does not affect scoring. It would matter if eval later started restoring
   RNG through the same load path.
+- `models/splat.py` `frustum_points` builds pixel centers and the unprojection
+  in `intrinsics.dtype`. `models/ipm.py` forces that geometry to fp32 because
+  AMP reduced precision jittered the ray-plane hit. Training wraps the LSS
+  forward in bf16 autocast. The dataset stores intrinsics as float32, but
+  this path does not force fp32 the way IPM does.
+- `models/lss.py` `default_intrinsics` sets `fy` to `0.8 * width`, the same
+  value as `fx`, while `cy` is `height / 2`. That matrix is only the dummy K
+  for a CPU smoke test. Real runs use the scaled camera intrinsic.
+- `models/encoder.py` `_efficientnet_stride8` stops when both probe axes are
+  at most 8, then checks only `hidden.shape[-1] != 8`. The probe is square,
+  so a height that undershot 8 would not be rejected by that last check.
+- `data/bev.py` `_fill` rounds continuous row and column before
+  `cv2.fillPoly`. `data/geometry.py` `ego_xy_to_bev_rc` floors the same ego
+  x/y. The unit test locks both paths.
+- `data/dataset.py` keeps `vehicle_categories=None` and
+  `min_visibility=None` when those arguments are omitted. `category_allowed`
+  then keeps every `vehicle.*` name, including bikes, and a None visibility
+  floor keeps every level. `_spec()` still records `VEHICLE_CATEGORIES` and
+  visibility 1. Cache writes refuse the omitted values. Training configs pass
+  the category list and `min_visibility: 2`.
+- `tools/visualize.py` builds `NuScenesBEVDataset` without categories,
+  `min_visibility`, or `cache_dir`. The PNG can therefore keep bikes and
+  visibility-1 boxes, and it rasterizes instead of reading the training
+  cache. `tools/visualize_alignment.py` passes those label fields.
+- `data/dataset.py` `_drivable_polygons` lifts each map ring with global
+  `z = 0`, transforms into the keyframe ego, and drops ego z. Vehicle boxes
+  use the 3D bottom corners. Ego pitch or roll can move a z = 0 map point in
+  ego xy.
+- `tools/collect_phase2_results.py` rewrites `results/results.md` from the
+  two Phase 2 JSON files. `tools/collect_phase3_results.py` appends. A later
+  Phase 2 collect would drop an appended Phase 3 row.
+- `tools/frustum_coverage.py` prints `grid ±50 m` even when the config bounds
+  differ. The current Phase 3 configs use ±50 m.
+- `utils/schedule.py` rejects `min_lr < 0` and allows `min_lr == 0`, while
+  the error text says learning rates must be positive. The recorded configs
+  use `1e-6`.
+- `scripts/run_phase3_full.sh` checks that `samples/CAM_FRONT` and
+  `samples/CAM_BACK` exist. It does not check the other four camera
+  directories.
+- `scripts/train_gpu.sbatch` runs `train.py` in the foreground and has no
+  SIGTERM trap. Phase 2 and Phase 3 chunk scripts forward SIGTERM and wait
+  for the save. `train.py` still saves on SIGTERM if that signal reaches the
+  Python process.
+- `scripts/sync_wandb.sh` default directories are the two Phase 2 wandb
+  folders. A Phase 3 offline run has to be passed as an extra argument.
+- `scripts/smoke_cuda.sh` uses `python` from PATH, or `python3`. It does not
+  source `scripts/use_lss_python.sh`.
+- `tests/test_phase2.py` `test_results_table_appends_a_row` asserts that
+  `HEADER` appears in the repo file `results/results.md`, not only in the
+  temporary table the test writes.
