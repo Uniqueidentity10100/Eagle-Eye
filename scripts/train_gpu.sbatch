@@ -11,6 +11,8 @@
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
 
+# Legacy Phase 1 script. Current runs use train_phase2.sbatch or train_phase3.sbatch.
+# Kept so an old submit still forwards SIGTERM and waits for the last.pt save.
 # gpu partition: 1 GPU, 8 hour maximum (Explorer default walltime is 4 hours).
 # One H200. Mail goes to LSS_MAIL_USER, or ${USER}@northeastern.edu, passed
 # as --mail-user at submit time. From the repo root:
@@ -63,4 +65,21 @@ else
   echo "Could not submit the successor. This chunk will still train. Resubmit scripts/train_gpu.sbatch after it exits." >&2
 fi
 
-"${LSS_PYTHON}" train.py --config "${LSS_CONFIG:-configs/default.yaml}"
+# SLURM cancel sends SIGTERM. Stay alive until train.py finishes the save.
+train_pid=""
+trap 'if [[ -n "${train_pid}" ]]; then kill -TERM "${train_pid}" 2>/dev/null || true; fi' TERM INT
+set +e
+"${LSS_PYTHON}" train.py --config "${LSS_CONFIG:-configs/default.yaml}" &
+train_pid=$!
+code=0
+while true; do
+  wait "${train_pid}"
+  code=$?
+  if kill -0 "${train_pid}" 2>/dev/null; then
+    continue
+  fi
+  break
+done
+set -e
+trap - TERM INT
+exit "${code}"

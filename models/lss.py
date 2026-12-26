@@ -44,6 +44,9 @@ def default_intrinsics(
 ) -> torch.Tensor:
     """Pinhole intrinsics for a resized image, shared by the six cameras."""
     matrix = torch.zeros(batch, cameras, 3, 3, device=device, dtype=dtype)
+    # Dummy K only, for a CPU smoke test with no calibration. fy copies fx
+    # even when the image is not square. Training and eval pass the real
+    # intrinsic, so this matrix never enters a scored run.
     matrix[:, :, 0, 0] = 0.8 * width
     matrix[:, :, 1, 1] = 0.8 * width
     matrix[:, :, 0, 2] = width / 2.0

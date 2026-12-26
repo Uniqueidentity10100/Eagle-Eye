@@ -9,7 +9,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CHUNKS=3
+# 35180 steps at about 1.1 s/step is about 10.7 h, longer than one 8 h slot.
+# Phase 3 used all 3 queued chunks after two system cancellations. Five slots
+# leave room for another cancel without running out of resume jobs.
+CHUNKS=5
 NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 CONDA="${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
 PYTHON="${CONDA}/bin/python"
@@ -31,11 +34,13 @@ if [[ ! -f "${LSS_CONFIG}" ]]; then
   exit 1
 fi
 
-if [[ ! -d "${NUSCENES_ROOT}/samples/CAM_FRONT" || ! -d "${NUSCENES_ROOT}/samples/CAM_BACK" ]]; then
-  echo "nuScenes surround cameras are missing under ${NUSCENES_ROOT}." >&2
-  echo "No jobs were submitted." >&2
-  exit 1
-fi
+for camera in CAM_FRONT CAM_FRONT_RIGHT CAM_FRONT_LEFT CAM_BACK CAM_BACK_LEFT CAM_BACK_RIGHT; do
+  if [[ ! -d "${NUSCENES_ROOT}/samples/${camera}" ]]; then
+    echo "nuScenes camera ${camera} is missing under ${NUSCENES_ROOT}." >&2
+    echo "No jobs were submitted." >&2
+    exit 1
+  fi
+done
 
 if [[ ! -x "${PYTHON}" ]]; then
   echo "Conda env is missing at ${CONDA} (no bin/python)." >&2

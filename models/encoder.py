@@ -107,6 +107,6 @@ def _efficientnet_stride8(pretrained: bool) -> tuple[nn.Module, int]:
             channels = int(hidden.shape[1])
             if hidden.shape[-2] <= 64 // 8 and hidden.shape[-1] <= 64 // 8:
                 break
-    if hidden.shape[-1] != 64 // 8:
+    if hidden.shape[-2] != 64 // 8 or hidden.shape[-1] != 64 // 8:
         raise RuntimeError(f"efficientnet_b0 stride-8 cut produced spatial size {tuple(hidden.shape)}")
     return nn.Sequential(*used), channels

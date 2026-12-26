@@ -34,7 +34,13 @@ dirs=()
 if [[ -d wandb ]]; then
   dirs+=(wandb)
 fi
-for run_dir in "/scratch/${USER}/lss-phase2-ipm/wandb" "/scratch/${USER}/lss-phase2-view/wandb"; do
+for run_dir in \
+  "/scratch/${USER}/lss-phase2-ipm/wandb" \
+  "/scratch/${USER}/lss-phase2-view/wandb" \
+  "/scratch/${USER}/lss-phase3/wandb" \
+  "/scratch/${USER}/lss-phase3-debug/wandb" \
+  "/scratch/${USER}/lss-phase3-overfit/wandb" \
+  "/scratch/${USER}/lss-phase4/wandb"; do
   if [[ -d "${run_dir}" ]]; then
     dirs+=("${run_dir}")
   fi

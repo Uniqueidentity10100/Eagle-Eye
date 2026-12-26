@@ -1,4 +1,4 @@
-"""Rewrite results/results.md from the IPM and view eval JSON files."""
+"""Merge the IPM and view eval JSON rows into results/results.md by run name."""
 
 from __future__ import annotations
 

@@ -104,15 +104,49 @@ def write_results(directory: Path, payload: dict) -> tuple[Path, Path]:
     json_path = directory / f"{name}-{stamp}.json"
     json_path.write_text(json.dumps(payload, indent=2) + "\n")
     table = directory / "results.md"
-    if not table.is_file():
-        table.write_text(PREAMBLE + HEADER)
-    with table.open("a") as handle:
-        handle.write(result_row(payload))
+    merge_results_table(table, [payload])
     return json_path, table
 
 
-def write_results_table(path: Path, payloads: list[dict]) -> None:
-    """Rewrite the markdown table from the two Phase 2 eval JSON files."""
+def _row_run_name(line: str) -> str | None:
+    if not line.startswith("| ") or line.startswith("| ---") or line.startswith("| when "):
+        return None
+    cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+    if len(cells) < 2:
+        return None
+    return cells[1]
+
+
+def merge_results_table(path: Path, payloads: list[dict]) -> None:
+    """Insert or replace rows by run name. Other phases' rows stay in place."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = PREAMBLE + HEADER + "".join(result_row(payload) for payload in payloads)
-    path.write_text(body)
+    if path.is_file():
+        lines = path.read_text().splitlines(keepends=True)
+    else:
+        lines = (PREAMBLE + HEADER).splitlines(keepends=True)
+    if not any(line.startswith("| when ") for line in lines):
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        lines.extend(HEADER.splitlines(keepends=True))
+    incoming = {str(payload.get("run") or ""): result_row(payload) for payload in payloads}
+    seen: set[str] = set()
+    merged: list[str] = []
+    for line in lines:
+        name = _row_run_name(line)
+        if name and name in incoming:
+            if name not in seen:
+                merged.append(incoming[name])
+                seen.add(name)
+            continue
+        merged.append(line if line.endswith("\n") else line + "\n")
+    for name, row in incoming.items():
+        if name not in seen:
+            if merged and not merged[-1].endswith("\n"):
+                merged[-1] += "\n"
+            merged.append(row)
+    path.write_text("".join(merged))
+
+
+def write_results_table(path: Path, payloads: list[dict]) -> None:
+    """Merge eval rows into the markdown table by run name."""
+    merge_results_table(path, payloads)

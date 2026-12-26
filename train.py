@@ -154,6 +154,43 @@ def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def load_chunk_history(path: Path) -> list[dict]:
+    """Return prior chunk records. An older chunk.json becomes the first entry."""
+    if not path.is_file():
+        return []
+    previous = json.loads(path.read_text())
+    history = list(previous.get("history") or [])
+    if history:
+        return history
+    if previous.get("slurm_job_id") or previous.get("started"):
+        history.append(
+            {
+                "slurm_job_id": previous.get("slurm_job_id"),
+                "start_step": previous.get("step"),
+                "end_step": previous.get("end_step"),
+                "commit": previous.get("commit"),
+                "started": previous.get("started"),
+                "ended": previous.get("ended"),
+                "exit_reason": previous.get("exit_reason"),
+            }
+        )
+    return history
+
+
+def write_chunk_record(path: Path, history: list[dict], current: dict) -> None:
+    """Keep the latest chunk at the top level so status tools still read it."""
+    write_json(
+        path,
+        {
+            "slurm_job_id": current.get("slurm_job_id"),
+            "step": current.get("start_step"),
+            "started": current.get("started"),
+            "commit": current.get("commit"),
+            "history": history,
+        },
+    )
+
+
 def write_progress(path: Path, progress: dict, cfg: dict, commit: str) -> None:
     payload = {
         "step": int(progress["step"]),
@@ -354,14 +391,19 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
-    write_json(
-        ckpt_dir / "chunk.json",
-        {
-            "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
-            "step": int(progress["step"]),
-            "started": now_iso(),
-        },
-    )
+    chunk_path = ckpt_dir / "chunk.json"
+    chunk_history = load_chunk_history(chunk_path)
+    chunk_entry = {
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "start_step": int(progress["step"]),
+        "end_step": None,
+        "commit": commit_now,
+        "started": now_iso(),
+        "ended": None,
+        "exit_reason": None,
+    }
+    chunk_history.append(chunk_entry)
+    write_chunk_record(chunk_path, chunk_history, chunk_entry)
     log.info(
         "budget steps=%s epochs=%s batch=%s workers=%s",
         target_steps,
@@ -561,6 +603,18 @@ def main() -> None:
         mark_done(done_path, progress)
         log.info("finished the epoch budget at step %s", progress["step"])
     finally:
+        chunk_entry["end_step"] = int(progress["step"])
+        chunk_entry["ended"] = now_iso()
+        pending = sys.exc_info()[1]
+        if isinstance(pending, SystemExit):
+            chunk_entry["exit_reason"] = f"exit {pending.code}"
+        elif pending is not None:
+            chunk_entry["exit_reason"] = type(pending).__name__
+        elif done_path.is_file():
+            chunk_entry["exit_reason"] = "done"
+        else:
+            chunk_entry["exit_reason"] = "stopped"
+        write_chunk_record(chunk_path, chunk_history, chunk_entry)
         if run is not None:
             run.finish()
 

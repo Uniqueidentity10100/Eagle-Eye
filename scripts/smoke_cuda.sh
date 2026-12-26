@@ -16,8 +16,11 @@ else
   echo "No Environment Modules on this machine. On Explorer, inside a GPU job: module avail cuda && module load cuda/12.1.1"
 fi
 
-PYTHON="${PYTHON:-python}"
-if ! command -v "${PYTHON}" >/dev/null 2>&1; then
-  PYTHON=python3
+# Same interpreter rule as the training jobs: absolute env python, no user site.
+export PYTHONNOUSERSITE=1
+PYTHON="${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}/bin/python"
+if [[ ! -x "${PYTHON}" ]]; then
+  echo "Missing interpreter ${PYTHON}." >&2
+  exit 1
 fi
 "${PYTHON}" -c 'import torch; ok = torch.cuda.is_available(); print("cuda_available", ok); print("device", torch.cuda.get_device_name(0) if ok else "cpu")'

@@ -40,6 +40,8 @@ def main() -> None:
         cfg["data"]["root"] = args.root
     if args.version:
         cfg["data"]["version"] = args.version
+    labels = cfg.get("labels") or {}
+    categories = labels.get("categories")
     dataset = NuScenesBEVDataset(
         root=cfg["data"]["root"],
         version=cfg["data"]["version"],
@@ -48,6 +50,10 @@ def main() -> None:
         image_size=tuple(cfg["data"]["image_size"]),
         x_bound=tuple(cfg["bev"]["x_bound"]),
         y_bound=tuple(cfg["bev"]["y_bound"]),
+        vehicle_categories=tuple(categories) if categories else None,
+        min_visibility=labels.get("min_visibility"),
+        cache_dir=labels.get("cache_dir"),
+        raster=str(labels.get("raster") or "round"),
     )
     sample = dataset[args.index]
     images = sample["images"].numpy()
