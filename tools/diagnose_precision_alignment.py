@@ -1,8 +1,8 @@
 """Measure bf16 frustum indices and the label round-versus-floor mismatch.
 
 This tool does not train and does not rewrite the label cache. It rebuilds
-the Phase 3 frustum the way ``models.splat.frustum_points`` does, once in
-fp32 and once inside the same bf16 autocast context training uses on CUDA.
+the Phase 3 frustum without the Phase 4 fp32 guard, once in fp32 and once
+inside the same bf16 autocast context training used on CUDA.
 It also rasterizes each sample twice: the cache path rounds polygon
 vertices, and the binning path places a vertex so cell i covers
 ``[min + i * res, min + (i + 1) * res)`` with the pixel center at i + 0.5.
