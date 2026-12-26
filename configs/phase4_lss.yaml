@@ -1,0 +1,71 @@
+# Phase 4 six-camera Lift-Splat-Shoot. Same budget as Phase 3, with fp32
+# geometry and cell-center labels. The cache is a new directory so the
+# Phase 2 and Phase 3 round-raster cache stays in place.
+# data.root expands ${USER}. Override with NUSCENES_ROOT and CHECKPOINT_DIR.
+seed: 42
+run:
+  name: phase4-lss-resnet18
+data:
+  root: /scratch/${USER}/nuscenes
+  version: v1.0-trainval
+  cameras:
+    - CAM_FRONT
+    - CAM_FRONT_RIGHT
+    - CAM_FRONT_LEFT
+    - CAM_BACK
+    - CAM_BACK_LEFT
+    - CAM_BACK_RIGHT
+  image_size: [224, 480]
+  num_workers: 6
+classes:
+  - vehicle
+  - drivable
+labels:
+  cache_dir: /scratch/${USER}/lss-bev-cache-cell
+  # Cell i covers [min + i * res, min + (i + 1) * res). This matches floor binning.
+  raster: cell_center
+  min_visibility: 2
+  categories:
+    - vehicle.car
+    - vehicle.truck
+    - vehicle.bus
+    - vehicle.trailer
+    - vehicle.construction
+bev:
+  x_bound: [-50.0, 50.0, 0.5]
+  y_bound: [-50.0, 50.0, 0.5]
+  d_bound: [1.0, 45.0, 1.0]
+model:
+  kind: lss
+  backbone: resnet18
+  pretrained: true
+  channels: 64
+  context_channels: 64
+augment:
+  enabled: true
+  brightness: 0.2
+  contrast: 0.2
+  saturation: 0.2
+  crop_scale: [0.85, 1.0]
+train:
+  batch_size: 16
+  lr: 0.0002
+  min_lr: 0.000001
+  weight_decay: 0.01
+  steps: 35180
+  epochs: 20
+  warmup_steps: 500
+  amp: true
+  amp_dtype: bf16
+  grad_clip: 1.0
+  pos_weight_vehicle: 5.0
+  vehicle_loss_weight: 1.0
+  drivable_loss_weight: 1.0
+  focal: false
+  focal_gamma: 2.0
+  save_every: 1000
+  log_images_every: 200
+  checkpoint_dir: /scratch/${USER}/lss-phase4
+wandb:
+  enabled: true
+  project: lss-nuscenes

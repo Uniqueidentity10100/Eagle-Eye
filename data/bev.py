@@ -60,7 +60,14 @@ def _clip_polygon(polygon: np.ndarray, x_min: float, x_max: float, y_min: float,
     return points
 
 
-def _fill(canvas: np.ndarray, polygon: np.ndarray, x_bound, y_bound, value: int) -> None:
+# Phase 2 and Phase 3 caches rounded continuous indices before fillPoly.
+# Phase 4 uses cell_center: cell i covers [min + i * res, min + (i + 1) * res)
+# and OpenCV's pixel center i is that cell, so the vertex is shifted by -0.5.
+RASTER_ROUND = "round"
+RASTER_CELL_CENTER = "cell_center"
+
+
+def _fill(canvas: np.ndarray, polygon: np.ndarray, x_bound, y_bound, value: int, raster: str) -> None:
     x_min, x_max, dx = (float(value_) for value_ in x_bound)
     y_min, y_max, dy = (float(value_) for value_ in y_bound)
     clipped = _clip_polygon(polygon, x_min, x_max, y_min, y_max)
@@ -68,6 +75,12 @@ def _fill(canvas: np.ndarray, polygon: np.ndarray, x_bound, y_bound, value: int)
         return
     col = (clipped[:, 1] - y_min) / dy
     row = (clipped[:, 0] - x_min) / dx
+    if raster == RASTER_CELL_CENTER:
+        # Pixel i is the center of cell i. Continuous index i + 0.5 lands on i.
+        col = col - 0.5
+        row = row - 0.5
+    elif raster != RASTER_ROUND:
+        raise ValueError(f"raster must be {RASTER_ROUND} or {RASTER_CELL_CENTER}, got {raster}")
     pixels = np.round(np.stack([col, row], axis=1)).astype(np.int32).reshape(-1, 1, 2)
     cv2.fillPoly(canvas, [pixels], int(value))
 
@@ -78,17 +91,24 @@ def rasterize_bev(
     drivable_holes: list[list[np.ndarray]],
     x_bound,
     y_bound,
+    raster: str = RASTER_CELL_CENTER,
 ) -> np.ndarray:
-    """Return float32 targets with shape (2, rows, cols)."""
+    """Return float32 targets with shape (2, rows, cols).
+
+    The default matches floor binning: a point 10 m forward and 5 m left is
+    row 120, column 110, and a footprint whose corners all floor into that
+    cell stays in that cell. Pass raster="round" only to rebuild a Phase 2
+    or Phase 3 cache.
+    """
     if len(drivable_exteriors) != len(drivable_holes):
         raise ValueError("drivable exteriors and holes must be the same length")
     rows, cols = grid_size(x_bound, y_bound)
     vehicle = np.zeros((rows, cols), dtype=np.uint8)
     drivable = np.zeros((rows, cols), dtype=np.uint8)
     for polygon in vehicle_polygons:
-        _fill(vehicle, polygon, x_bound, y_bound, 1)
+        _fill(vehicle, polygon, x_bound, y_bound, 1, raster)
     for exterior, holes in zip(drivable_exteriors, drivable_holes):
-        _fill(drivable, exterior, x_bound, y_bound, 1)
+        _fill(drivable, exterior, x_bound, y_bound, 1, raster)
         for hole in holes:
-            _fill(drivable, hole, x_bound, y_bound, 0)
+            _fill(drivable, hole, x_bound, y_bound, 0, raster)
     return np.stack([vehicle.astype(np.float32), drivable.astype(np.float32)], axis=0)

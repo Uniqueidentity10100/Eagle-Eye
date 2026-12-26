@@ -41,6 +41,7 @@ def main() -> None:
             cfg["bev"]["y_bound"],
             categories,
             int(labels["min_visibility"]),
+            raster=None if not labels.get("raster") or labels.get("raster") == "round" else str(labels["raster"]),
         )
         for split in ("train", "val")
     }

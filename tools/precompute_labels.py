@@ -56,6 +56,7 @@ def main() -> None:
         min_visibility=int(labels["min_visibility"]),
         cache_dir=labels["cache_dir"],
         augment=None,
+        raster=str(labels.get("raster") or "round"),
     )
     written = dataset.write_cache(shard_index=args.shard_index, num_shards=args.num_shards)
     log.info(

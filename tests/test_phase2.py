@@ -115,9 +115,12 @@ def test_box_at_ten_forward_five_left_fills_those_cells():
         [[10.05, 5.05], [10.45, 5.05], [10.45, 5.45], [10.05, 5.45]],
         dtype=np.float64,
     )
-    target = rasterize_bev([footprint], [], [], BOUNDS, BOUNDS)
+    target = rasterize_bev([footprint], [], [], BOUNDS, BOUNDS, raster="cell_center")
     filled = np.argwhere(target[0] > 0.5)
-    assert filled.tolist() == [[120, 110], [120, 111], [121, 110], [121, 111]]
+    # Every corner floors into row 120, column 110. Cell-center raster keeps that cell.
+    assert filled.tolist() == [[120, 110]]
+    rounded = rasterize_bev([footprint], [], [], BOUNDS, BOUNDS, raster="round")
+    assert np.argwhere(rounded[0] > 0.5).tolist() == [[120, 110], [120, 111], [121, 110], [121, 111]]
     assert target[0, 100, 100] == 0.0
     assert target[1].sum() == 0.0
 
@@ -385,7 +388,7 @@ def test_results_table_appends_a_row(tmp_path):
     assert "abc123def456" in text
     assert "| 42 |" in text
     assert text.count("phase2-ipm") == 1
-    assert HEADER in (ROOT / "results" / "results.md").read_text()
+    assert HEADER in text
 
 
 def test_dummy_front_step_runs(tmp_path):

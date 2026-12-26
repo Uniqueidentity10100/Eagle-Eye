@@ -19,7 +19,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from data.augment import augment_camera
-from data.bev import rasterize_bev
+from data.bev import RASTER_ROUND, rasterize_bev
 from data.cache import assert_meta, belongs_to_shard, label_spec, load_target, save_target, write_meta
 from data.geometry import (
     grid_size,
@@ -59,6 +59,7 @@ class NuScenesBEVDataset(Dataset):
         cache_dir: str | None = None,
         max_samples: int | None = None,
         augment: dict | None = None,
+        raster: str = RASTER_ROUND,
     ) -> None:
         allowed = (CAMERAS, ("CAM_FRONT",))
         if tuple(cameras) not in allowed:
@@ -80,6 +81,7 @@ class NuScenesBEVDataset(Dataset):
         self.min_visibility = None if min_visibility is None else int(min_visibility)
         self.cache_dir = cache_dir or None
         self.augment = augment
+        self.raster = raster
         self._cache_miss_warned = False
         require_metadata(self.root, version)
         try:
@@ -155,7 +157,8 @@ class NuScenesBEVDataset(Dataset):
     def _spec(self) -> dict:
         categories = self.vehicle_categories if self.vehicle_categories is not None else VEHICLE_CATEGORIES
         visibility = 1 if self.min_visibility is None else self.min_visibility
-        return label_spec(self.version, self.split, self.x_bound, self.y_bound, categories, visibility)
+        raster = None if self.raster == RASTER_ROUND else self.raster
+        return label_spec(self.version, self.split, self.x_bound, self.y_bound, categories, visibility, raster=raster)
 
     def _vehicle_polygons(self, sample, ego_from_global: np.ndarray) -> list[np.ndarray]:
         polygons = []
@@ -191,6 +194,11 @@ class NuScenesBEVDataset(Dataset):
                 geometry = nusc_map.extract_polygon(poly_token)
                 for part in _polygon_parts(geometry):
                     exterior_xy = np.asarray(part.exterior.coords, dtype=np.float64)[:, :2]
+                    # The map expansion is a 2D polygon. Lifting it at global
+                    # z = 0 is the nuScenes map convention. Ego pitch moves a
+                    # point by about z * pitch: a 1 degree pitch at 50 m is
+                    # under 1 m, and the recorded drivable labels already
+                    # matched the ego-aligned map at IoU 0.88-0.91.
                     exterior = transform_points(
                         np.column_stack([exterior_xy, np.zeros(len(exterior_xy))]),
                         ego_from_global,
@@ -199,6 +207,7 @@ class NuScenesBEVDataset(Dataset):
                     for interior in part.interiors:
                         coords = np.asarray(interior.coords, dtype=np.float64)[:, :2]
                         hole = transform_points(
+                            # Same z = 0 map lift as the exterior. See the comment above.
                             np.column_stack([coords, np.zeros(len(coords))]),
                             ego_from_global,
                         )[:, :2]
@@ -220,7 +229,7 @@ class NuScenesBEVDataset(Dataset):
         location = self.nusc.get("log", scene["log_token"])["location"]
         vehicles = self._vehicle_polygons(sample, ego_from_global)
         exteriors, holes = self._drivable_polygons(location, global_from_ego[:3, 3], ego_from_global)
-        target = rasterize_bev(vehicles, exteriors, holes, self.x_bound, self.y_bound)
+        target = rasterize_bev(vehicles, exteriors, holes, self.x_bound, self.y_bound, raster=self.raster)
         return target, scene["description"]
 
     def write_cache(self, shard_index: int = 0, num_shards: int = 1) -> int:
@@ -332,7 +341,7 @@ class NuScenesBEVDataset(Dataset):
             location = self.nusc.get("log", scene["log_token"])["location"]
             vehicles = self._vehicle_polygons(sample, ego_from_global)
             exteriors, holes = self._drivable_polygons(location, global_from_ego[:3, 3], ego_from_global)
-            target = rasterize_bev(vehicles, exteriors, holes, self.x_bound, self.y_bound)
+            target = rasterize_bev(vehicles, exteriors, holes, self.x_bound, self.y_bound, raster=self.raster)
         else:
             target = cached
         return {
@@ -363,6 +372,7 @@ def build_dataloader(cfg: dict, split: str, shuffle: bool, generator: torch.Gene
         cache_dir=labels.get("cache_dir"),
         max_samples=data_cfg.get("max_samples"),
         augment=cfg.get("augment") if split == "train" else None,
+        raster=str(labels.get("raster") or RASTER_ROUND),
     )
     workers = int(data_cfg["num_workers"])
     loader_kwargs = {

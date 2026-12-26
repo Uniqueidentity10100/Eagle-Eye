@@ -43,6 +43,7 @@ def main() -> None:
             cfg["bev"]["y_bound"],
             categories,
             min_visibility,
+            raster=None if not labels.get("raster") or labels.get("raster") == "round" else str(labels["raster"]),
         )
         found = read_meta(cache_dir, version, split)
         if found != spec:

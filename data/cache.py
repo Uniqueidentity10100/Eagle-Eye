@@ -25,8 +25,8 @@ def sample_path(cache_root: str, version: str, split: str, token: str) -> Path:
     return cache_dir_for(cache_root, version, split) / f"{token}.npz"
 
 
-def label_spec(version: str, split: str, x_bound, y_bound, categories, min_visibility: int) -> dict:
-    return {
+def label_spec(version: str, split: str, x_bound, y_bound, categories, min_visibility: int, raster: str | None = None) -> dict:
+    spec = {
         "version": version,
         "split": split,
         "x_bound": [float(value) for value in x_bound],
@@ -34,6 +34,12 @@ def label_spec(version: str, split: str, x_bound, y_bound, categories, min_visib
         "categories": list(categories),
         "min_visibility": int(min_visibility),
     }
+    # Old Phase 2/3 meta.json files have no raster key. Omitting it keeps
+    # those caches readable. Phase 4 records cell_center so the two caches
+    # cannot be mixed.
+    if raster:
+        spec["raster"] = str(raster)
+    return spec
 
 
 def write_meta(cache_root: str, spec: dict) -> None:

@@ -22,6 +22,7 @@ labels:
   # Shared with Phase 2. Visibility 2 drops boxes that are under 40% visible.
   # Categories are car, truck, bus, trailer, and construction (not bikes).
   cache_dir: /scratch/${USER}/lss-bev-cache
+  raster: round
   min_visibility: 2
   categories:
     - vehicle.car

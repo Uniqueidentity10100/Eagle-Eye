@@ -19,6 +19,7 @@ classes:
 labels:
   # Precompute with tools/precompute_labels.py. Training reads the npz files.
   cache_dir: /scratch/${USER}/lss-bev-cache
+  raster: round
   # Visibility levels are 1..4. 2 keeps boxes that are at least 40% visible.
   min_visibility: 2
   categories:

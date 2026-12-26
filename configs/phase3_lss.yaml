@@ -21,6 +21,9 @@ classes:
   - drivable
 labels:
   cache_dir: /scratch/${USER}/lss-bev-cache
+  # Phase 3 labels rounded polygon vertices. Keep that cache and this flag
+  # so the finished run stays reproducible. Phase 4 uses cell_center.
+  raster: round
   min_visibility: 2
   categories:
     - vehicle.car

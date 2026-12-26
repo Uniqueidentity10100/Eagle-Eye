@@ -19,6 +19,7 @@ classes:
   - drivable
 labels:
   cache_dir: /scratch/${USER}/lss-bev-cache
+  raster: round
   min_visibility: 2
   categories:
     - vehicle.car
