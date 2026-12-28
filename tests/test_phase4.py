@@ -151,3 +151,21 @@ def test_phase4_scripts_and_encoder_checks():
     assert "kill -TERM" in legacy
     splat = (ROOT / "models" / "splat.py").read_text()
     assert "enabled=False" in splat
+    launcher = (ROOT / "scripts" / "run_phase4_full.sh").read_text()
+    assert "check_label_cache.py" in launcher
+    assert "cache_phase4.sbatch" in launcher
+    assert "finalize_phase4_cache.sbatch" in launcher
+    assert "configs/phase4_lss.yaml" in launcher
+    assert "lss-bev-cache-cell" in (ROOT / "configs" / "phase4_lss.yaml").read_text()
+    assert "train.py" not in launcher
+    assert "eval.py" not in launcher
+    assert launcher.index("check_pretrained_weights.sh") < launcher.index("sbatch --parsable")
+    cache = (ROOT / "scripts" / "cache_phase4.sbatch").read_text()
+    assert "configs/phase4_lss.yaml" in cache
+    assert "phase2_front.yaml" not in cache
+    assert "--array=0-15%8" in cache
+    subprocess = __import__("subprocess")
+    subprocess.check_call(["bash", "-n", "scripts/run_phase4_full.sh"], cwd=ROOT)
+    subprocess.check_call(["bash", "-n", "scripts/cache_phase4.sbatch"], cwd=ROOT)
+    subprocess.check_call(["bash", "-n", "scripts/finalize_phase4_cache.sbatch"], cwd=ROOT)
+    subprocess.check_call(["bash", "-n", "scripts/profile_loader.sbatch"], cwd=ROOT)
