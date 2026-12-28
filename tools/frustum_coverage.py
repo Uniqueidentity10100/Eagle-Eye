@@ -89,6 +89,7 @@ def main() -> None:
         min_visibility=labels.get("min_visibility"),
         cache_dir=labels.get("cache_dir"),
         max_samples=cfg["data"].get("max_samples"),
+        raster=str(labels.get("raster") or "round"),
     )
     depth_bins = depth_bin_centers(cfg["bev"]["d_bound"])
     image_hw = (int(cfg["data"]["image_size"][0]), int(cfg["data"]["image_size"][1]))

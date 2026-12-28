@@ -82,6 +82,10 @@ Vehicle IoU moves by 0.0025 and drivable IoU by 0.0004. Train and eval
 used the same autocast path, so the published score is the score of that
 path.
 
+This replay used CPU autocast. CPU autocast casts a different set of ops
+than CUDA autocast. The trainval GPU diagnostic is the authoritative bf16
+measurement.
+
 ## Label alignment
 
 Point binning uses floor. Cell `i` covers

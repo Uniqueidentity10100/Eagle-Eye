@@ -49,7 +49,9 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 
 Phase 3 overfit: 4 mini samples, 2000 steps, loss 1.43 → 0.05–0.07. Debug chain verified eval-release on real SLURM: spare chunks cancelled in the same second chunk 1 finished, and eval was retargeted.
 
-Frustum coverage on those 4 overfit samples (image 128×352, d_bound 1–45 m, grid ±50 m): mean vehicle 0.459, mean drivable 0.469. Per sample vehicle / drivable: 0.373/0.463, 0.436/0.477, 0.506/0.478, 0.519/0.458. About half of the labeled cells never receive a splat point. Cells beyond 45 m are covered less often (drivable about 0.08–0.13). The decoder still fills many of those cells on the overfit set, which is why IoU is high despite the coverage gap.
+Image size: `configs/phase3_overfit.yaml` and `configs/phase3_debug.yaml` use 128×352. The trained model, `configs/phase3_lss.yaml`, uses 224×480. The coverage numbers first recorded here were the overfit size.
+
+Frustum coverage on those 4 overfit samples at 128×352, d_bound 1–45 m, grid ±50 m: mean vehicle 0.459, mean drivable 0.469. Per sample vehicle / drivable: 0.373/0.463, 0.436/0.477, 0.506/0.478, 0.519/0.458. The same 4 samples at the Phase 3 train size 224×480: mean vehicle 0.537, mean drivable 0.558. Per sample: 0.439/0.548, 0.509/0.564, 0.605/0.572, 0.595/0.548. On 81 mini val samples at 224×480: vehicle 0.696, drivable 0.597; drivable cells beyond 45 m are covered at 0.184. The decoder still fills many uncovered cells on the overfit set, which is why IoU is high despite the coverage gap.
 
 ResNet-18 in Phase 3 is BN-frozen and weights-trained, same as Phase 2. Conv weights require grad; BatchNorm stays in eval mode and its affine parameters are not trained.
 
@@ -78,6 +80,7 @@ Diagnostics on all 81 v1.0-mini val samples, CPU bf16 autocast, Phase 3 geometry
 - 56.4851% of in-grid frustum points changed cell (0-20 m 0.550909, 20-35 m 0.565778, 35-50 m 0.585848). Max xy error 0.286419 m. 13505 points left the grid, 4636 entered.
 - Cache raster vs cell-center raster: vehicle IoU 0.749607, drivable 0.955830, vehicle bands 0.753446 / 0.750830 / 0.738133, mean vertex offset 0.499661 cells. Floor binning and cell-center raster agree with row 120, column 110. The cache round path does not.
 - Mini val IoU of the Phase 3 checkpoint: fp32 geometry 0.2765 / 0.4885, Phase 3 bf16 geometry 0.2790 / 0.4889. Cell-center labels move that fp32 score to 0.2805 / 0.4874.
+- CPU autocast caveat: the bf16 IoU replay ran on CPU. CPU autocast casts a different set of ops than CUDA autocast. The trainval GPU diagnostic is the authoritative bf16 measurement.
 - Recommendation: the index and label mismatches are large, and the IoU moves are under 0.01. The Phase 3 numbers stand. The fixes go into Phase 4. A Phase 3 rerun is not warranted for these checks. Details: `docs/code_walkthrough.md`.
 
 Trainval diagnostic, on a gpu-short allocation, after `git checkout phase-4`:
@@ -91,20 +94,17 @@ export PYTHONNOUSERSITE=1
 /scratch/$USER/envs/lss/bin/python tools/diagnose_precision_alignment.py --config configs/phase3_lss.yaml --root /scratch/$USER/nuscenes --version v1.0-trainval --split val --samples 0 --device cuda --autocast bf16
 ```
 
-Phase 4 label cache, on a CPU compute node, not the login node. This writes a new directory and leaves the Phase 2/3 cache in place:
+Phase 4 reference launcher, from the login node. If the cell-center manifest is incomplete it submits the 16-shard cache array, then training:
 
 ```bash
-srun --partition=short --nodes=1 --cpus-per-task=4 --mem=24G --time=02:00:00 --pty bash
-cd ~/Eagle-Eye
-module load anaconda3/2024.06
-export PYTHONNOUSERSITE=1
-export NUSCENES_ROOT=/scratch/$USER/nuscenes
-for split in train val; do
-  for shard in $(seq 0 15); do
-    /scratch/$USER/envs/lss/bin/python tools/precompute_labels.py --config configs/phase4_lss.yaml --split "$split" --shard-index "$shard" --num-shards 16
-  done
-done
-/scratch/$USER/envs/lss/bin/python tools/finalize_label_cache.py --config configs/phase4_lss.yaml
+git checkout phase-4
+bash scripts/run_phase4_full.sh
+```
+
+Loader profile, gpu-short, 8 CPUs, same as training:
+
+```bash
+sbatch scripts/profile_loader.sbatch
 ```
 
 ## Phase 2 trainval results (commit 45c959ab1e7a, seed 42, v1.0-trainval/val, 6019 samples)
@@ -143,11 +143,13 @@ Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM)
 - `bash scripts/report_phase3_release.sh`: prints sacct for the spare chunks and the eval start time.
 - `bash scripts/run_phase3_full.sh`: six-camera trainval chain. Calls the weight preflight before any submit. Checks all six camera directories. Queues 5 chained 8 h chunks, because 35,180 steps at about 1.1 s/step is longer than one slot and Phase 3 used every spare after two cancels.
 - `bash scripts/run_phase3_overfit.sh`: submits the 4-sample, 2000-step overfit on gpu-short.
+- `bash scripts/run_phase4_full.sh`: Phase 4 reference chain. Submits the cell-center cache array when that manifest is incomplete.
+- `sbatch scripts/profile_loader.sbatch`: times the six-camera loader on gpu-short.
 
 ## Next steps (where we are now)
-1. Run the trainval diagnostic on gpu-short if the cluster numbers should replace the mini check.
-2. Build the Phase 4 cell-center label cache. Do not overwrite `/scratch/$USER/lss-bev-cache`.
-3. Phase 4 ablations start from `configs/phase4_lss.yaml`.
+1. Run the trainval GPU diagnostic. That bf16 result replaces the CPU replay.
+2. Profile the loader with `sbatch scripts/profile_loader.sbatch` before changing workers or decode.
+3. Launch the Phase 4 reference with `bash scripts/run_phase4_full.sh`. Compare later ablations with that run, not with Phase 3 0.265. Plan: `docs/phase4.md`.
 
 ## Interview log (bugs worth explaining)
 - BN with batch size 2 broke eval (0.277 -> 0.002 IoU). Fix: frozen backbone BN + GroupNorm decoder.

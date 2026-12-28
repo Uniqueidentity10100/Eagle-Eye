@@ -86,9 +86,10 @@ bash scripts/run_phase3_overfit.sh
 ```
 
 The job prints frustum coverage for the 4 mini samples, trains 2000 steps, and
-scores those samples. On the overfit image size, about half of the labeled
-vehicle and drivable cells receive no frustum point, because the depth bins
-stop at 45 m and the rays are sparse. The decoder can still fill neighboring
+scores those samples. `configs/phase3_overfit.yaml` uses 128×352. On that
+size the 4 samples cover 0.459 of vehicle cells and 0.469 of drivable cells.
+The trained Phase 3 model uses `configs/phase3_lss.yaml` at 224×480. The same
+4 samples then cover 0.537 and 0.558. The decoder can still fill neighboring
 cells, which is why the overfit IoU is high.
 
 The overfit config reads `v1.0-mini`. The Phase 2 cache is `v1.0-trainval`.
