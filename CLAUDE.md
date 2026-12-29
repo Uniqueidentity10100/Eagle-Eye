@@ -123,6 +123,23 @@ Loader profile, gpu-short, 8 CPUs, same as training:
 sbatch scripts/profile_loader.sbatch
 ```
 
+Explorer loader profile, H200, 8 CPUs, `phase3_lss.yaml`, batch 16:
+decode full 0.1048 s/sample, reduced 0.0425 s/sample. Loader sec/batch:
+1.986 (0 workers), 0.559 (2), 0.365 (4), 0.287 (6), 0.195 (8). Host-to-device
+with 6 workers: pinned 0.2286 vs unpinned 0.2175 s/batch. Phase 3 training
+ran at about 1.1 s/step with 6 workers, so the loader (0.29 s/batch) is not
+the main bottleneck: about 0.8 s/step is spent in the training step itself.
+Pinned memory gave no gain; leave `pin_memory` as is.
+
+Phase 4 uses 8 workers and `--cpus-per-task=16` from `scripts/run_phase4_full.sh`.
+Phase 3 stays at 6 workers and 8 CPUs. Reduced JPEG decode stays off.
+
+Training-step profile, gpu-short, batches preloaded:
+
+```bash
+sbatch scripts/profile_train_step.sbatch
+```
+
 ## Phase 2 trainval results (commit 45c959ab1e7a, seed 42, v1.0-trainval/val, 6019 samples)
 Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM) and 2 h 10 min (view), about 0.2 s/step. Final train-batch visible vehicle IoU for IPM was 0.249 vs 0.288 on val (no overfitting gap). Full table: `results/results.md`.
 
@@ -164,10 +181,11 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - `bash scripts/run_phase4_full.sh`: Phase 4 reference chain. Submits the cell-center cache array when that manifest is incomplete.
 - `bash scripts/run_phase3_rescore.sh`: gpu-short rescore of the Phase 3 checkpoint on the Phase 4 cell-center cache. Refuses to submit if that cache is incomplete.
 - `sbatch scripts/profile_loader.sbatch`: times the six-camera loader on gpu-short.
+- `sbatch scripts/profile_train_step.sbatch`: times one training step on gpu-short, data loading excluded.
 
 ## Next steps (where we are now)
 1. After the Phase 4 cell-center cache exists, rescore the Phase 3 checkpoint against those labels with `bash scripts/run_phase3_rescore.sh`. The row name is `phase3-lss-resnet18 rescored, cell-center labels`. The original Phase 3 eval.json and the `phase3-lss-resnet18` row stay in place.
-2. Profile the loader with `sbatch scripts/profile_loader.sbatch` before changing workers or decode.
+2. The loader profile is recorded above. Next, profile the training step with `sbatch scripts/profile_train_step.sbatch`.
 3. Launch the Phase 4 reference with `bash scripts/run_phase4_full.sh`. Compare later ablations with that run, not with Phase 3 0.265. Plan: `docs/phase4.md`.
 
 ## Interview log (bugs worth explaining)
