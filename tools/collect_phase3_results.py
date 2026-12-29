@@ -1,4 +1,8 @@
-"""Append the Phase 3 eval JSON to results/results.md without dropping Phase 2 rows."""
+"""Merge one Phase 3 eval JSON into results/results.md by run name.
+
+A rescore uses a different run name, so the original phase3-lss-resnet18
+row stays in place.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +20,7 @@ def main() -> None:
     root = Path(__file__).resolve().parents[1]
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
-    from utils.results import HEADER, PREAMBLE, result_row
+    from utils.results import HEADER, PREAMBLE, merge_results_table
 
     path = Path(args.lss)
     if not path.is_file():
@@ -26,16 +30,9 @@ def main() -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     if not output.is_file():
         output.write_text(PREAMBLE + HEADER)
-    text = output.read_text()
     run = str(payload.get("run") or "")
-    if run and f"| {run} |" in text:
-        print(f"{output} already has a row for {run}")
-        return
-    with output.open("a") as handle:
-        if not text.endswith("\n"):
-            handle.write("\n")
-        handle.write(result_row(payload))
-    print(f"appended {run} to {output}")
+    merge_results_table(output, [payload])
+    print(f"wrote {run} to {output}")
 
 
 if __name__ == "__main__":

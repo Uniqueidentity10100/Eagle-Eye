@@ -60,6 +60,8 @@ class NuScenesBEVDataset(Dataset):
         max_samples: int | None = None,
         augment: dict | None = None,
         raster: str = RASTER_ROUND,
+        require_cache: bool = False,
+        jpeg_decode: str = "full",
     ) -> None:
         allowed = (CAMERAS, ("CAM_FRONT",))
         if tuple(cameras) not in allowed:
@@ -82,7 +84,13 @@ class NuScenesBEVDataset(Dataset):
         self.cache_dir = cache_dir or None
         self.augment = augment
         self.raster = raster
+        self.require_cache = bool(require_cache)
+        if jpeg_decode not in ("full", "reduced"):
+            raise ValueError(f"jpeg_decode must be full or reduced, got {jpeg_decode}")
+        self.jpeg_decode = jpeg_decode
         self._cache_miss_warned = False
+        if self.require_cache and not self.cache_dir:
+            raise ValueError("require_cache needs labels.cache_dir")
         require_metadata(self.root, version)
         try:
             from nuscenes.nuscenes import NuScenes
@@ -143,10 +151,17 @@ class NuScenesBEVDataset(Dataset):
         return self._maps[location]
 
     def _load_image(self, path: str, intrinsic: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        bgr = cv2.imread(path, cv2.IMREAD_COLOR)
+        # Training keeps the full JPEG decode. "reduced" is a profiler-only
+        # alternative: decode at half resolution, then resize to image_size.
+        flag = cv2.IMREAD_REDUCED_COLOR_2 if self.jpeg_decode == "reduced" else cv2.IMREAD_COLOR
+        bgr = cv2.imread(path, flag)
         if bgr is None:
             raise FileNotFoundError(f"camera image missing: {path}")
-        src_h, src_w = bgr.shape[:2]
+        decoded_h, decoded_w = bgr.shape[:2]
+        src_h, src_w = decoded_h, decoded_w
+        if self.jpeg_decode == "reduced":
+            # Intrinsics scale from the original sensor size, not the half decode.
+            src_h, src_w = decoded_h * 2, decoded_w * 2
         dst_h, dst_w = self.image_size
         resized = cv2.resize(bgr, (dst_w, dst_h), interpolation=cv2.INTER_LINEAR)
         rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
@@ -289,6 +304,11 @@ class NuScenesBEVDataset(Dataset):
                     f"cached target for {token} has shape {tuple(target.shape)}, expected {expected}. "
                     "The cache was built for a different grid. Rerun tools/precompute_labels.py."
                 )
+        if target is None and self.require_cache:
+            raise RuntimeError(
+                f"BEV cache miss for {token} under {self.cache_dir}. "
+                "Refusing to rasterize on the fly."
+            )
         if target is None and not self._cache_miss_warned:
             log.warning(
                 "BEV cache miss for %s under %s. Rasterizing on the fly. "
@@ -373,13 +393,16 @@ def build_dataloader(cfg: dict, split: str, shuffle: bool, generator: torch.Gene
         max_samples=data_cfg.get("max_samples"),
         augment=cfg.get("augment") if split == "train" else None,
         raster=str(labels.get("raster") or RASTER_ROUND),
+        require_cache=bool(labels.get("require_cache") or (cfg.get("eval") or {}).get("require_complete_cache")),
+        jpeg_decode=str(data_cfg.get("jpeg_decode") or "full"),
     )
     workers = int(data_cfg["num_workers"])
+    pin_memory = data_cfg["pin_memory"] if "pin_memory" in data_cfg else torch.cuda.is_available()
     loader_kwargs = {
         "batch_size": int(cfg["train"]["batch_size"]),
         "shuffle": shuffle,
         "num_workers": workers,
-        "pin_memory": torch.cuda.is_available(),
+        "pin_memory": bool(pin_memory),
         "generator": generator,
     }
     # Persistent workers and a small prefetch keep the GPU fed after the

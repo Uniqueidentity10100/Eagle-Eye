@@ -169,3 +169,88 @@ def test_phase4_scripts_and_encoder_checks():
     subprocess.check_call(["bash", "-n", "scripts/cache_phase4.sbatch"], cwd=ROOT)
     subprocess.check_call(["bash", "-n", "scripts/finalize_phase4_cache.sbatch"], cwd=ROOT)
     subprocess.check_call(["bash", "-n", "scripts/profile_loader.sbatch"], cwd=ROOT)
+    collect = (ROOT / "scripts" / "collect_phase3.sbatch").read_text()
+    assert 'LSS_CONFIG="${LSS_CONFIG:-configs/phase3_lss.yaml}"' in collect
+    assert '--config "${LSS_CONFIG}"' in collect
+    launcher = (ROOT / "scripts" / "run_phase4_full.sh").read_text()
+    assert 'LSS_CONFIG="${LSS_CONFIG}"' in launcher
+    finalize = (ROOT / "tools" / "finalize_label_cache.py").read_text()
+    assert 'raster=str(labels.get("raster") or "round")' in finalize
+
+
+def test_phase3_rescore_uses_cell_center_cache_and_a_separate_row(tmp_path):
+    phase3 = load_config(ROOT / "configs" / "phase3_lss.yaml")
+    phase4 = load_config(ROOT / "configs" / "phase4_lss.yaml")
+    rescore = load_config(ROOT / "configs" / "phase3_rescore_cell.yaml")
+    assert rescore["run"]["name"] == "phase3-lss-resnet18 rescored, cell-center labels"
+    assert rescore["model"] == phase3["model"]
+    assert rescore["data"]["image_size"] == phase3["data"]["image_size"]
+    assert rescore["data"]["cameras"] == phase3["data"]["cameras"]
+    assert rescore["bev"] == phase3["bev"]
+    assert rescore["labels"]["raster"] == "cell_center"
+    assert rescore["labels"]["cache_dir"] == phase4["labels"]["cache_dir"]
+    assert rescore["labels"]["cache_dir"] != phase3["labels"]["cache_dir"]
+    assert rescore["labels"]["require_cache"] is True
+    assert rescore["eval"]["require_complete_cache"] is True
+    assert rescore["eval"]["record_eval_commit"] is True
+    assert "lss-phase3-rescore-cell" in rescore["train"]["checkpoint_dir"]
+    assert "lss-phase3/" not in rescore["train"]["checkpoint_dir"].rstrip("/") + "/"
+    table = tmp_path / "results.md"
+    table.write_text("# Results\n\n" + HEADER + result_row(_payload("phase3-lss-resnet18", 0.2650)))
+    merge_results_table(table, [_payload("phase3-lss-resnet18 rescored, cell-center labels", 0.2700)])
+    text = table.read_text()
+    assert "phase3-lss-resnet18 |" in text or "| phase3-lss-resnet18 |" in text
+    assert "phase3-lss-resnet18 rescored, cell-center labels" in text
+    assert text.count("phase3-lss-resnet18") == 2
+    merge_results_table(table, [_payload("phase3-lss-resnet18", 0.2650)])
+    text = table.read_text()
+    assert "0.2650" in text
+    assert "0.2700" in text
+    from eval import require_complete_cache
+
+    incomplete = dict(rescore)
+    incomplete["labels"] = dict(rescore["labels"])
+    incomplete["labels"]["cache_dir"] = str(tmp_path / "missing-cache")
+    incomplete["data"] = dict(rescore["data"])
+    try:
+        require_complete_cache(incomplete)
+        raise AssertionError("incomplete Phase 4 cache must refuse the rescore")
+    except SystemExit as exc:
+        assert "not complete" in str(exc)
+    sbatch = (ROOT / "scripts" / "rescore_phase3.sbatch").read_text()
+    assert "configs/phase3_rescore_cell.yaml" in sbatch
+    assert "lss-results/phase3-lss-resnet18/last.pt" in sbatch
+    assert "lss-phase3/last.pt" in sbatch
+    assert "lss-phase3-rescore-cell" in sbatch
+    assert "check_label_cache.py" in sbatch
+    assert "lss-phase3/eval.json" in sbatch
+    launcher = (ROOT / "scripts" / "run_phase3_rescore.sh").read_text()
+    assert "check_label_cache.py" in launcher
+    assert "train.py" not in launcher
+    assert "eval.py" not in launcher
+    collect = (ROOT / "scripts" / "collect_phase3_rescore.sbatch").read_text()
+    assert "phase3_rescore_cell.yaml" in collect
+    subprocess = __import__("subprocess")
+    subprocess.check_call(["bash", "-n", "scripts/rescore_phase3.sbatch"], cwd=ROOT)
+    subprocess.check_call(["bash", "-n", "scripts/collect_phase3_rescore.sbatch"], cwd=ROOT)
+    subprocess.check_call(["bash", "-n", "scripts/run_phase3_rescore.sh"], cwd=ROOT)
+
+
+def test_profile_loader_measures_steady_state_and_keeps_train_defaults():
+    profile = (ROOT / "tools" / "profile_loader.py").read_text()
+    assert "build_dataset(cfg" in profile
+    assert "warmup" in profile
+    assert "h2d" in profile
+    assert "pin_memory" in profile
+    assert "reduced" in profile
+    sbatch = (ROOT / "scripts" / "profile_loader.sbatch").read_text()
+    assert "--cpus-per-task=8" in sbatch
+    assert "--batches 40" in sbatch
+    dataset = (ROOT / "data" / "dataset.py").read_text()
+    assert 'jpeg_decode: str = "full"' in dataset
+    assert "require_cache: bool = False" in dataset
+    phase4 = load_config(ROOT / "configs" / "phase4_lss.yaml")
+    assert "jpeg_decode" not in phase4["data"]
+    assert phase4["data"]["num_workers"] == 6
+    train = (ROOT / "train.py").read_text()
+    assert "non_blocking=True" in train

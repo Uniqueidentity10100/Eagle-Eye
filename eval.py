@@ -22,9 +22,10 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from data.cache import label_spec, manifest_status
 from data.dataset import build_dataloader
 from models.lss import build_model
-from utils.checkpoint import load_checkpoint, prepare_checkpoint_dir
+from utils.checkpoint import git_commit, load_checkpoint, prepare_checkpoint_dir
 from utils.config import load_config
 from utils.metrics import binary_counts, distance_masks, format_iou, iou_from_counts
 from utils.visibility import frustum_mask, surround_mask
@@ -53,6 +54,37 @@ def autocast(enabled: bool, dtype: torch.dtype | None = None):
             kwargs["dtype"] = dtype
         return torch.amp.autocast(**kwargs)
     return torch.cuda.amp.autocast(enabled=enabled, dtype=dtype or torch.float16)
+
+
+def require_complete_cache(cfg: dict) -> None:
+    """Refuse a scored run when the label manifest is missing or incomplete.
+
+    The dataset otherwise rasterizes a miss on the fly. A rescore against
+    Phase 4 labels must not do that.
+    """
+    labels = cfg.get("labels") or {}
+    cache_dir = labels.get("cache_dir")
+    if not cache_dir:
+        raise SystemExit("eval.require_complete_cache needs labels.cache_dir")
+    categories = tuple(labels.get("categories") or ())
+    if not categories or labels.get("min_visibility") is None:
+        raise SystemExit("eval.require_complete_cache needs labels.categories and labels.min_visibility")
+    specs = {
+        split: label_spec(
+            cfg["data"]["version"],
+            split,
+            cfg["bev"]["x_bound"],
+            cfg["bev"]["y_bound"],
+            categories,
+            int(labels["min_visibility"]),
+            raster=None if not labels.get("raster") or labels.get("raster") == "round" else str(labels["raster"]),
+        )
+        for split in ("train", "val")
+    }
+    code, message = manifest_status(cache_dir, cfg["data"]["version"], specs)
+    if code != 0:
+        raise SystemExit(f"label cache is not complete: {message}")
+    log.info("%s", message)
 
 
 def resolve_checkpoint(args, cfg) -> Path | None:
@@ -166,6 +198,9 @@ def main() -> None:
         raise FileNotFoundError(
             "eval of real data needs a checkpoint. Train first, or pass --checkpoint, or use --dummy."
         )
+    eval_cfg = cfg.get("eval") or {}
+    if eval_cfg.get("require_complete_cache"):
+        require_complete_cache(cfg)
     bands = distance_masks(cfg["bev"]["x_bound"], cfg["bev"]["y_bound"], device=device)
     overall = CountBook(THRESHOLDS)
     visible = CountBook((0.5,))
@@ -249,11 +284,17 @@ def main() -> None:
         "commit": str(ckpt_state.get("git_commit") or "unknown"),
         "seed": ckpt_state.get("seed", cfg.get("seed")),
     }
+    if eval_cfg.get("record_eval_commit"):
+        # The row names the code that scored. The checkpoint keeps its own hash.
+        payload["checkpoint_commit"] = str(ckpt_state.get("git_commit") or "unknown")
+        payload["commit"] = git_commit(ROOT)
+        payload["labels_raster"] = str((cfg.get("labels") or {}).get("raster") or "")
+        payload["labels_cache_dir"] = str((cfg.get("labels") or {}).get("cache_dir") or "")
     json_path, table_path = write_results(Path(args.results_dir), payload)
     log.info("wrote %s and appended %s", json_path, table_path)
     extra = os.environ.get("EVAL_JSON")
-    if not extra and checkpoint is not None:
-        extra = str(checkpoint.parent / "eval.json")
+    if not extra:
+        extra = str(Path(cfg["train"]["checkpoint_dir"]) / "eval.json")
     if extra:
         dest = Path(extra)
         dest.parent.mkdir(parents=True, exist_ok=True)
