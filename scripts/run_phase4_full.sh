@@ -70,8 +70,10 @@ if ! bash scripts/check_pretrained_weights.sh "${LSS_CONFIG}"; then
   exit 1
 fi
 
+# shellcheck disable=SC1091
+source scripts/label_cache_check.sh
 set +e
-"${PYTHON}" tools/check_label_cache.py --config "${LSS_CONFIG}"
+run_label_cache_check "${PYTHON}" "${LSS_CONFIG}"
 cache_rc=$?
 set -e
 CACHE_JOB=""
@@ -84,8 +86,11 @@ elif [[ "${cache_rc}" -eq 2 ]]; then
   CACHE_JOB="${CACHE_JOB%%;*}"
   FINALIZE_JOB="$(sbatch --parsable --dependency=afterok:"${CACHE_JOB}" --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${LSS_CONFIG}" scripts/finalize_phase4_cache.sbatch)"
   FINALIZE_JOB="${FINALIZE_JOB%%;*}"
-else
+elif [[ "${cache_rc}" -eq 1 ]]; then
   echo "Phase 4 label cache manifest does not match this config. No jobs were submitted." >&2
+  exit 1
+else
+  echo "Phase 4 label cache check failed. No jobs were submitted." >&2
   exit 1
 fi
 

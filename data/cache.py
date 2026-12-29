@@ -12,8 +12,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
-
-import numpy as np
+from typing import Any
 
 # A shard that opens meta.json while another process is still publishing it
 # can see an empty or truncated file. Retry briefly, then fail. A file that
@@ -142,7 +141,9 @@ def assert_meta(cache_root: str, spec: dict) -> None:
         )
 
 
-def save_target(cache_root: str, version: str, split: str, token: str, target: np.ndarray) -> Path:
+def save_target(cache_root: str, version: str, split: str, token: str, target: Any) -> Path:
+    import numpy as np
+
     path = sample_path(cache_root, version, split, token)
     path.parent.mkdir(parents=True, exist_ok=True)
     array = np.asarray(target)
@@ -207,11 +208,26 @@ def manifest_status(cache_root: str, version: str, specs: dict[str, dict]) -> tu
         count = block.get("count")
         if not isinstance(count, int) or count < 1:
             return 1, f"label manifest {name} count is {count!r}"
+        found_files = count_cached_targets(cache_root, version, name)
+        if found_files != count:
+            return 2, (
+                f"label cache {name} has {found_files} npz files, "
+                f"manifest count is {count}"
+            )
     counts = ", ".join(f"{name} {splits[name]['count']}" for name in specs)
     return 0, f"label cache complete at {path} ({counts})"
 
 
-def load_target(cache_root: str, version: str, split: str, token: str) -> np.ndarray | None:
+def count_cached_targets(cache_root: str, version: str, split: str) -> int:
+    directory = cache_dir_for(cache_root, version, split)
+    if not directory.is_dir():
+        return 0
+    return sum(1 for path in directory.iterdir() if path.suffix == ".npz")
+
+
+def load_target(cache_root: str, version: str, split: str, token: str) -> Any:
+    import numpy as np
+
     path = sample_path(cache_root, version, split, token)
     if not path.is_file():
         return None

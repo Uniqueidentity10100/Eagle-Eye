@@ -54,13 +54,21 @@ mkdir -p outputs/slurm
 export NUSCENES_ROOT
 export PYTHONNOUSERSITE=1
 
+# shellcheck disable=SC1091
+source scripts/label_cache_check.sh
 set +e
-"${PYTHON}" tools/check_label_cache.py --config "${LSS_CONFIG}"
+run_label_cache_check "${PYTHON}" "${LSS_CONFIG}"
 cache_rc=$?
 set -e
-if [[ "${cache_rc}" -ne 0 ]]; then
+if [[ "${cache_rc}" -eq 2 ]]; then
   echo "Phase 4 cell-center cache is not complete. Build it with bash scripts/run_phase4_full.sh first." >&2
   echo "No jobs were submitted. Labels are not rasterized on the fly." >&2
+  exit 1
+elif [[ "${cache_rc}" -eq 1 ]]; then
+  echo "Phase 4 cell-center cache manifest does not match this config. No jobs were submitted." >&2
+  exit 1
+elif [[ "${cache_rc}" -ne 0 ]]; then
+  echo "Phase 4 cell-center cache check failed. No jobs were submitted." >&2
   exit 1
 fi
 

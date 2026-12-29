@@ -1,8 +1,14 @@
-"""Exit 0 when the Phase 2 label manifest matches this config.
+"""Exit 0 when the label manifest matches this config and the npz counts.
 
-This reads one JSON file. It does not open nuScenes, rasterize maps, or
-train. The launcher runs it on the login node to decide whether to skip
-the cache array.
+This reads the YAML config, manifest.json, and directory listings. It
+does not import torch, nuScenes, or the dataset. The launcher runs it
+on the login node to decide whether to skip the cache array.
+
+Exit codes:
+  0  manifest complete, specs match, npz counts match
+  1  manifest disagrees with this config, or the config is unusable
+  2  cache is incomplete (missing manifest, not marked complete, or
+     npz count does not match the manifest)
 """
 
 from __future__ import annotations
@@ -20,7 +26,7 @@ from utils.config import load_config
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Check the Phase 2 label-cache manifest")
+    parser = argparse.ArgumentParser(description="Check the label-cache manifest")
     parser.add_argument("--config", default="configs/phase2_front.yaml")
     args = parser.parse_args()
     cfg = load_config(args.config)

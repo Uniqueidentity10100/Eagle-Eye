@@ -55,13 +55,21 @@ if ! bash scripts/check_pretrained_weights.sh "${LSS_CONFIG}"; then
   exit 1
 fi
 
+# shellcheck disable=SC1091
+source scripts/label_cache_check.sh
 set +e
-"${PYTHON}" tools/check_label_cache.py --config "${LSS_CONFIG}"
+run_label_cache_check "${PYTHON}" "${LSS_CONFIG}"
 cache_rc=$?
 set -e
-if [[ "${cache_rc}" -ne 0 ]]; then
-  echo "Label cache is not ready for ${LSS_CONFIG}. Finish the Phase 2 cache first." >&2
+if [[ "${cache_rc}" -eq 2 ]]; then
+  echo "Label cache is not complete for ${LSS_CONFIG}. Finish the Phase 2 cache first." >&2
   echo "No jobs were submitted." >&2
+  exit 1
+elif [[ "${cache_rc}" -eq 1 ]]; then
+  echo "Label cache manifest does not match ${LSS_CONFIG}. No jobs were submitted." >&2
+  exit 1
+elif [[ "${cache_rc}" -ne 0 ]]; then
+  echo "Label cache check failed. No jobs were submitted." >&2
   exit 1
 fi
 

@@ -1,6 +1,5 @@
-"""Shared helpers for training and evaluation."""
+"""Shared helpers for training and evaluation.
 
-from utils.config import load_config
-from utils.seed import set_seed
-
-__all__ = ["load_config", "set_seed"]
+Keep this package import light. Login-node preflights import
+``utils.config``. Importing ``utils.seed`` here would load torch.
+"""

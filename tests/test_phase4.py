@@ -185,7 +185,7 @@ def test_phase4_scripts_and_encoder_checks():
     splat = (ROOT / "models" / "splat.py").read_text()
     assert "enabled=False" in splat
     launcher = (ROOT / "scripts" / "run_phase4_full.sh").read_text()
-    assert "check_label_cache.py" in launcher
+    assert "run_label_cache_check" in launcher
     assert "cache_phase4.sbatch" in launcher
     assert "finalize_phase4_cache.sbatch" in launcher
     assert "configs/phase4_lss.yaml" in launcher
@@ -258,10 +258,10 @@ def test_phase3_rescore_uses_cell_center_cache_and_a_separate_row(tmp_path):
     assert "lss-results/phase3-lss-resnet18/last.pt" in sbatch
     assert "lss-phase3/last.pt" in sbatch
     assert "lss-phase3-rescore-cell" in sbatch
-    assert "check_label_cache.py" in sbatch
+    assert "run_label_cache_check" in sbatch
     assert "lss-phase3/eval.json" in sbatch
     launcher = (ROOT / "scripts" / "run_phase3_rescore.sh").read_text()
-    assert "check_label_cache.py" in launcher
+    assert "run_label_cache_check" in launcher
     assert "train.py" not in launcher
     assert "eval.py" not in launcher
     collect = (ROOT / "scripts" / "collect_phase3_rescore.sbatch").read_text()
@@ -449,6 +449,104 @@ def test_write_results_uses_a_slug_and_keeps_the_human_label(tmp_path):
     simple_path, _table = write_results(tmp_path, simple)
     assert simple_path.name.startswith("phase3-lss-resnet18-")
     assert "rescored" not in simple_path.name
+
+
+def test_label_cache_preflight_does_not_import_torch_or_the_dataset(tmp_path):
+    import subprocess
+    import sys
+
+    import yaml
+
+    cfg = yaml.safe_load((ROOT / "configs" / "phase4_lss.yaml").read_text())
+    cfg["labels"]["cache_dir"] = str(tmp_path / "cache")
+    config_path = tmp_path / "phase4.yaml"
+    config_path.write_text(yaml.safe_dump(cfg))
+    probe = r"""
+import runpy
+import sys
+sys.argv = ["tools/check_label_cache.py", "--config", sys.argv[1]]
+code = 0
+try:
+    runpy.run_path("tools/check_label_cache.py", run_name="__main__")
+except SystemExit as exc:
+    code = 0 if exc.code is None else int(exc.code)
+heavy = [name for name in ("torch", "nuscenes", "data.dataset") if name in sys.modules]
+print("HEAVY", ",".join(heavy) if heavy else "none")
+raise SystemExit(code)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe, str(config_path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "HEAVY none" in result.stdout, result.stdout + result.stderr
+    assert result.returncode == 2
+    assert "no label manifest" in result.stdout
+
+
+def test_killed_cache_check_is_not_treated_as_incomplete(tmp_path):
+    import subprocess
+
+    fake = tmp_path / "python-killed"
+    fake.write_text("#!/bin/bash\nexit 137\n")
+    fake.chmod(0o755)
+    killed = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail; source scripts/label_cache_check.sh; set +e; run_label_cache_check "$1" configs/phase4_lss.yaml; echo RC:$?',
+            "cache-check",
+            str(fake),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "RC:3" in killed.stdout
+    assert "not an incomplete cache" in killed.stderr
+    assert "killed" in killed.stderr
+    incomplete = tmp_path / "python-incomplete"
+    incomplete.write_text("#!/bin/bash\nexit 2\n")
+    incomplete.chmod(0o755)
+    missing = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail; source scripts/label_cache_check.sh; set +e; run_label_cache_check "$1" configs/phase4_lss.yaml; echo RC:$?',
+            "cache-check",
+            str(incomplete),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "RC:2" in missing.stdout
+    assert "not an incomplete cache" not in missing.stderr
+    for relative in (
+        "scripts/run_phase2_full.sh",
+        "scripts/run_phase3_full.sh",
+        "scripts/run_phase3_debug.sh",
+        "scripts/run_phase4_full.sh",
+        "scripts/run_phase3_rescore.sh",
+        "scripts/rescore_phase3.sbatch",
+    ):
+        text = (ROOT / relative).read_text()
+        assert "run_label_cache_check" in text
+        assert "cache_rc" in text
+        subprocess.check_call(["bash", "-n", relative], cwd=ROOT)
+    overfit = (ROOT / "scripts" / "run_phase3_overfit.sh").read_text()
+    assert "check_label_cache.py" not in overfit
+    phase4 = (ROOT / "scripts" / "run_phase4_full.sh").read_text()
+    assert 'cache_rc}" -eq 2' in phase4
+    assert "check failed" in phase4
+    rescore = (ROOT / "scripts" / "run_phase3_rescore.sh").read_text()
+    assert "check failed" in rescore
+    subprocess.check_call(["bash", "-n", "scripts/label_cache_check.sh"], cwd=ROOT)
+    subprocess.check_call(["bash", "-n", "scripts/run_phase3_overfit.sh"], cwd=ROOT)
 
 
 def test_archive_dest_uses_the_run_slug(tmp_path):

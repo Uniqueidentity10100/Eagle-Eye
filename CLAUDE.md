@@ -190,6 +190,7 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - `bash scripts/status_phase2.sh`: job states, steps, latest IoU, flags NaN or stalled runs.
 - `scripts/eval_phase2.sbatch`: val eval on gpu-short.
 - `bash scripts/check_pretrained_weights.sh`: bash-only weight check. Phase 2 and later launchers call this before sbatch. Do not start Python on the login node for this check.
+- `tools/check_label_cache.py`: login-node cache preflight. It reads the YAML, `manifest.json`, and npz counts. It does not import torch, nuScenes, or the dataset. Exit 2 means incomplete. Exit 137, 143, or any other error means the check failed and must not start a cache build.
 - `bash scripts/run_phase3_debug.sh`: short 3-chunk chain that checks eval-release on real SLURM.
 - `bash scripts/report_phase3_release.sh`: prints sacct for the spare chunks and the eval start time.
 - `bash scripts/run_phase3_full.sh`: six-camera trainval chain. Calls the weight preflight before any submit. Checks all six camera directories. Queues 5 chained 8 h chunks, because 35,180 steps at about 1.1 s/step is longer than one slot and Phase 3 used every spare after two cancels.

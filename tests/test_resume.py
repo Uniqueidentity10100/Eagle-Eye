@@ -283,9 +283,19 @@ def test_manifest_status_requires_a_matching_spec(tmp_path):
             },
         },
     )
+    for split, count in (("train", 10), ("val", 4)):
+        folder = tmp_path / "v1.0-trainval" / split
+        folder.mkdir(parents=True, exist_ok=True)
+        for index in range(count):
+            (folder / f"{index}.npz").write_bytes(b"npz")
     code, message = manifest_status(str(tmp_path), "v1.0-trainval", specs)
     assert code == 0
     assert "complete" in message
+    (tmp_path / "v1.0-trainval" / "train" / "0.npz").unlink()
+    code, message = manifest_status(str(tmp_path), "v1.0-trainval", specs)
+    assert code == 2
+    assert "npz files" in message
+    (tmp_path / "v1.0-trainval" / "train" / "0.npz").write_bytes(b"npz")
     other = dict(train)
     other["min_visibility"] = 1
     code, message = manifest_status(str(tmp_path), "v1.0-trainval", {"train": other, "val": val})
