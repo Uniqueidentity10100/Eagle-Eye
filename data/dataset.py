@@ -259,6 +259,8 @@ class NuScenesBEVDataset(Dataset):
         if self.vehicle_categories is None or self.min_visibility is None:
             raise ValueError("refusing to cache labels without an explicit category list and visibility floor")
         spec = self._spec()
+        # Write meta.json only when it is missing. A later shard compares
+        # the existing spec and leaves the file untouched.
         write_meta(self.cache_dir, spec)
         from tqdm import tqdm
 

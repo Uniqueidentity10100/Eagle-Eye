@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from data.bev import rasterize_bev
+from data.cache import assert_meta, label_spec, meta_path, read_meta, write_meta
 from data.geometry import ego_xy_to_bev_rc
 from models.splat import frustum_points, splat_to_bev
 from train import load_chunk_history, write_chunk_record
@@ -254,3 +259,125 @@ def test_profile_loader_measures_steady_state_and_keeps_train_defaults():
     assert phase4["data"]["num_workers"] == 6
     train = (ROOT / "train.py").read_text()
     assert "non_blocking=True" in train
+
+
+def _mini_spec(**overrides) -> dict:
+    spec = label_spec("v1.0-mini", "train", BOUNDS, BOUNDS, ("vehicle.car",), 2)
+    spec.update(overrides)
+    return spec
+
+
+def test_existing_meta_is_not_rewritten(tmp_path):
+    spec = _mini_spec()
+    write_meta(str(tmp_path), spec)
+    path = meta_path(str(tmp_path), "v1.0-mini", "train")
+    before = path.stat()
+    time.sleep(0.02)
+    write_meta(str(tmp_path), spec)
+    after = path.stat()
+    assert after.st_ino == before.st_ino
+    assert after.st_mtime_ns == before.st_mtime_ns
+    assert_meta(str(tmp_path), spec)
+
+
+def test_missing_meta_is_written_atomically(tmp_path, monkeypatch):
+    spec = _mini_spec()
+    seen = []
+    real_replace = os.replace
+
+    def spy(src, dst):
+        seen.append((Path(src), Path(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+    write_meta(str(tmp_path), spec)
+    path = meta_path(str(tmp_path), "v1.0-mini", "train")
+    assert path.is_file()
+    assert json.loads(path.read_text()) == spec
+    assert seen, "meta.json was not published with os.replace"
+    src, dst = seen[0]
+    assert dst == path
+    assert src.parent == path.parent
+    assert src.name != path.name
+    leftovers = [item.name for item in path.parent.iterdir() if item.name != "meta.json"]
+    assert leftovers == []
+
+
+def test_partial_meta_is_retried_then_succeeds(tmp_path):
+    spec = _mini_spec()
+    path = meta_path(str(tmp_path), "v1.0-mini", "train")
+    path.parent.mkdir(parents=True)
+    path.write_text("{")
+
+    def finish() -> None:
+        time.sleep(0.08)
+        path.write_text(json.dumps(spec, indent=2) + "\n")
+
+    worker = threading.Thread(target=finish)
+    worker.start()
+    found = read_meta(str(tmp_path), "v1.0-mini", "train")
+    worker.join()
+    assert found == spec
+
+
+def test_persistently_partial_meta_fails_and_is_not_overwritten(tmp_path):
+    spec = _mini_spec()
+    path = meta_path(str(tmp_path), "v1.0-mini", "train")
+    path.parent.mkdir(parents=True)
+    path.write_text("{")
+    try:
+        read_meta(str(tmp_path), "v1.0-mini", "train")
+    except RuntimeError as exc:
+        assert "not valid JSON" in str(exc)
+    else:
+        raise AssertionError("a persistently partial meta.json was accepted")
+    try:
+        write_meta(str(tmp_path), spec)
+    except RuntimeError as exc:
+        assert "not valid JSON" in str(exc)
+    else:
+        raise AssertionError("write_meta overwrote a persistently partial meta.json")
+    assert path.read_text() == "{"
+
+
+def test_concurrent_writers_with_the_same_spec_succeed(tmp_path):
+    spec = _mini_spec()
+
+    def publish(_index: int) -> None:
+        write_meta(str(tmp_path), spec)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(publish, range(8)))
+    assert read_meta(str(tmp_path), "v1.0-mini", "train") == spec
+    assert_meta(str(tmp_path), spec)
+
+
+def test_mismatched_meta_is_refused_without_rewrite(tmp_path):
+    spec = _mini_spec()
+    write_meta(str(tmp_path), spec)
+    path = meta_path(str(tmp_path), "v1.0-mini", "train")
+    before = path.read_text()
+    other = _mini_spec(min_visibility=1)
+    try:
+        write_meta(str(tmp_path), other)
+    except RuntimeError as exc:
+        assert "does not match" in str(exc)
+    else:
+        raise AssertionError("a mismatched cache spec was accepted")
+    assert path.read_text() == before
+
+
+def test_phase2_meta_without_raster_stays_readable(tmp_path):
+    spec = _mini_spec()
+    assert "raster" not in spec
+    path = meta_path(str(tmp_path), "v1.0-mini", "train")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(spec, indent=2) + "\n")
+    assert_meta(str(tmp_path), spec)
+    phase4 = label_spec("v1.0-mini", "train", BOUNDS, BOUNDS, ("vehicle.car",), 2, raster="cell_center")
+    try:
+        assert_meta(str(tmp_path), phase4)
+    except RuntimeError as exc:
+        assert "does not match" in str(exc)
+    else:
+        raise AssertionError("a Phase 2 cache was accepted as a cell-center cache")

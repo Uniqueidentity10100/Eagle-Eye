@@ -8,9 +8,18 @@ A cache written for a different spec is refused rather than silently reused.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
+
+# A shard that opens meta.json while another process is still publishing it
+# can see an empty or truncated file. Retry briefly, then fail. A file that
+# stays corrupt is not treated as missing.
+_JSON_READ_ATTEMPTS = 10
+_JSON_READ_PAUSE_S = 0.05
 
 
 def cache_dir_for(cache_root: str, version: str, split: str) -> Path:
@@ -42,17 +51,76 @@ def label_spec(version: str, split: str, x_bound, y_bound, categories, min_visib
     return spec
 
 
+def _atomic_write_json(path: Path, payload: dict) -> None:
+    """Write JSON by replacing the destination with a unique temp file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _read_json(path: Path) -> dict:
+    """Read a JSON object, retrying while the file is empty or truncated."""
+    last_error: Exception | None = None
+    for attempt in range(_JSON_READ_ATTEMPTS):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            last_error = exc
+        else:
+            if not text.strip():
+                last_error = json.JSONDecodeError("empty file", text, 0)
+            else:
+                try:
+                    data = json.loads(text)
+                except json.JSONDecodeError as exc:
+                    last_error = exc
+                else:
+                    if not isinstance(data, dict):
+                        raise RuntimeError(f"{path} is not a JSON object")
+                    return data
+        if attempt + 1 < _JSON_READ_ATTEMPTS:
+            time.sleep(_JSON_READ_PAUSE_S)
+    raise RuntimeError(
+        f"{path} is empty or not valid JSON after {_JSON_READ_ATTEMPTS} reads ({last_error})"
+    )
+
+
 def write_meta(cache_root: str, spec: dict) -> None:
+    """Record the label spec once. Later writers only compare.
+
+    Every cache shard used to rewrite meta.json at startup. That non-atomic
+    rewrite raced readers and other shards. If the file is already present,
+    this only checks it. A missing file is published with an atomic replace
+    so two shards that start together can both succeed when the specs match.
+    """
     path = meta_path(cache_root, spec["version"], spec["split"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(spec, indent=2) + "\n")
+    if path.is_file():
+        assert_meta(cache_root, spec)
+        return
+    _atomic_write_json(path, spec)
+    # Another shard may have published a different spec in the same window.
+    assert_meta(cache_root, spec)
 
 
 def read_meta(cache_root: str, version: str, split: str) -> dict | None:
     path = meta_path(cache_root, version, split)
     if not path.is_file():
         return None
-    return json.loads(path.read_text())
+    return _read_json(path)
 
 
 def assert_meta(cache_root: str, spec: dict) -> None:
@@ -104,8 +172,7 @@ def manifest_path(cache_root: str, version: str) -> Path:
 
 def write_manifest(cache_root: str, version: str, payload: dict) -> Path:
     path = manifest_path(cache_root, version)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n")
+    _atomic_write_json(path, payload)
     return path
 
 
@@ -120,8 +187,8 @@ def manifest_status(cache_root: str, version: str, specs: dict[str, dict]) -> tu
     if not path.is_file():
         return 2, f"no label manifest at {path}"
     try:
-        data = json.loads(path.read_text())
-    except json.JSONDecodeError as exc:
+        data = _read_json(path)
+    except RuntimeError as exc:
         return 1, f"label manifest {path} is not valid JSON ({exc})"
     if data.get("version") != version:
         return 1, f"label manifest version is {data.get('version')!r}, config wants {version!r}"
