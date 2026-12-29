@@ -117,6 +117,20 @@ bash scripts/run_phase3_rescore.sh
 
 The launcher refuses to submit if `/scratch/$USER/lss-bev-cache-cell` is incomplete. The gpu-short job scores `~/lss-results/phase3-lss-resnet18/last.pt` with `configs/phase3_rescore_cell.yaml`, fp32 geometry, and no on-the-fly raster. If that archive copy is missing, it uses `/scratch/$USER/lss-phase3/last.pt`. It writes `/scratch/$USER/lss-phase3-rescore-cell/eval.json`. Collect appends `phase3-lss-resnet18 rescored, cell-center labels` and leaves the original Phase 3 row and `/scratch/$USER/lss-phase3/eval.json` in place. The results `commit` is the hash that scored. JSON also stores `checkpoint_commit`.
 
+Rescoring the Phase 3 checkpoint with corrected labels and fp32 geometry changed every metric by at most 0.005, so Phase 3 stands (vehicle 0.265, drivable 0.526). Whether training on corrected labels with fp32 geometry improves the model is what the Phase 4 reference run will show.
+
+The cluster checkout may already have these Phase 3 and rescore rows in `results/results.md` as a local uncommitted edit. Safe pull on Explorer, from `~/Eagle-Eye`:
+
+```bash
+git fetch origin phase-4
+cp results/results.md "$HOME/lss-results-results.md.bak"
+git restore -- results/results.md
+git checkout phase-4
+git pull --ff-only origin phase-4
+```
+
+That keeps a backup of the local table, drops the uncommitted copy, and fast-forwards to the committed rows.
+
 Phase 4 cell-center label cache is complete: `/scratch/$USER/lss-bev-cache-cell`, train 28130, val 6019, manifest complete: true. The meta.json race fix held (0 failures in the final 16-shard fill-in). One earlier 64-shard task was SIGKILLed (exit 0:9, MaxRSS 9.5 GB of 16 GB, likely a memory spike), so cache shards need about 24 GB. A validation sweep found 26341 existing npz files, 0 corrupt, before the fill-in. `scripts/cache_phase4.sbatch` requests 24G.
 
 Loader profile, gpu-short, 8 CPUs, same as training:

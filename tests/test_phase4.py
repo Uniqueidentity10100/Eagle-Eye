@@ -82,6 +82,34 @@ def test_cell_center_raster_matches_floor_binning():
     assert phase3["labels"]["raster"] == "round"
 
 
+def test_results_merge_keeps_notes_after_the_table_and_appends_inside_it(tmp_path):
+    table = tmp_path / "results.md"
+    note = "Phase 3 provenance: steps 0-4000 ran on 11aa216, steps 4000-35180 on a8b0fbe (resume plumbing fix only).\n"
+    table.write_text(
+        "# Results\n\n"
+        + HEADER
+        + result_row(_payload("phase3-lss-resnet18", 0.2650))
+        + "\n"
+        + note
+    )
+    merge_results_table(table, [_payload("phase3-lss-resnet18 rescored, cell-center labels", 0.2631)])
+    text = table.read_text()
+    assert note.strip() in text
+    table_end = text.index(note.strip())
+    assert "phase3-lss-resnet18 rescored, cell-center labels" in text[:table_end]
+    assert text.index("| phase3-lss-resnet18 |") < text.index("rescored, cell-center labels")
+    merge_results_table(table, [_payload("phase4-lss-resnet18", 0.2800)])
+    text = table.read_text()
+    assert note.strip() in text
+    assert text.index("phase4-lss-resnet18") < text.index(note.strip())
+    repo_table = (ROOT / "results" / "results.md").read_text()
+    assert "| 2026-12-25 10:39:48 | phase3-lss-resnet18 | lss | v1.0-trainval/val | 0.2650 | 0.5258 |" in repo_table
+    assert "| 2026-12-29 04:42:07 | phase3-lss-resnet18 rescored, cell-center labels |" in repo_table
+    assert "phase2-ipm-resnet18" in repo_table
+    assert "phase2-view-resnet18" in repo_table
+    assert "steps 0-4000 ran on 11aa216, steps 4000-35180 on a8b0fbe" in repo_table
+
+
 def test_results_merge_keeps_a_phase3_row(tmp_path):
     table = tmp_path / "results.md"
     table.write_text("# Results\n\n" + HEADER + result_row(_payload("phase3-lss-resnet18", 0.2650)))

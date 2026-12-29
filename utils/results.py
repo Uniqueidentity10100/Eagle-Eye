@@ -159,19 +159,26 @@ def merge_results_table(path: Path, payloads: list[dict]) -> None:
     incoming = {str(payload.get("run") or ""): result_row(payload) for payload in payloads}
     seen: set[str] = set()
     merged: list[str] = []
+    last_table = -1
     for line in lines:
         name = _row_run_name(line)
         if name and name in incoming:
             if name not in seen:
                 merged.append(incoming[name])
                 seen.add(name)
+                last_table = len(merged) - 1
             continue
-        merged.append(line if line.endswith("\n") else line + "\n")
-    for name, row in incoming.items():
-        if name not in seen:
-            if merged and not merged[-1].endswith("\n"):
-                merged[-1] += "\n"
-            merged.append(row)
+        text = line if line.endswith("\n") else line + "\n"
+        merged.append(text)
+        if text.startswith("|"):
+            last_table = len(merged) - 1
+    pending = [row for name, row in incoming.items() if name not in seen]
+    if pending:
+        insert_at = last_table + 1 if last_table >= 0 else len(merged)
+        if insert_at > 0 and not merged[insert_at - 1].endswith("\n"):
+            merged[insert_at - 1] += "\n"
+        for offset, row in enumerate(pending):
+            merged.insert(insert_at + offset, row)
     path.write_text("".join(merged))
 
 
