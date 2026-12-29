@@ -15,12 +15,12 @@ launches.
 | slice | vehicle | drivable |
 |---|---|---|
 | full grid | 0.2650 | 0.5258 |
-
-Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, fixed from Phase 4.
 | visible, union of 6 camera footprints | 0.2724 | 0.5812 |
 | best threshold | 0.2751 at 0.60 | 0.5462 at 0.30 |
 | vehicle 0-20 / 20-35 / 35-50 m | 0.4107 / 0.2564 / 0.1467 | |
 | day / night / rain | 0.2665 / 0.2205 / 0.2629 | 0.5276 / 0.4949 / 0.5176 |
+
+Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, fixed from Phase 4.
 
 Philion and Fidler, ECCV 2020, report nuScenes vehicle IoU 32.07 and
 drivable IoU 72.94. Their settings are EfficientNet-B0, images resized and
