@@ -164,7 +164,7 @@ EVAL_LSS="${EVAL_LSS%%;*}"
 COLLECT_JOB="$(sbatch --parsable \
   --dependency=afterok:"${EVAL_LSS}" \
   --job-name=lss-phase4-collect \
-  --export=ALL,LSS_EVAL_JSON="${LSS_DIR}/eval.json" \
+  --export=ALL,LSS_EVAL_JSON="${LSS_DIR}/eval.json",LSS_CONFIG="${LSS_CONFIG}" \
   scripts/collect_phase3.sbatch)"
 COLLECT_JOB="${COLLECT_JOB%%;*}"
 write_jobs_file

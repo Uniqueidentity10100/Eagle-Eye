@@ -24,6 +24,7 @@ module load anaconda3/2024.06
 source scripts/use_lss_python.sh
 
 export LSS_EVAL_JSON="${LSS_EVAL_JSON:-/scratch/${USER}/lss-phase3/eval.json}"
+export LSS_CONFIG="${LSS_CONFIG:-configs/phase3_lss.yaml}"
 mkdir -p outputs/slurm results
 
 "${LSS_PYTHON}" tools/collect_phase3_results.py \
@@ -35,7 +36,7 @@ MAX_BYTES="${LSS_CHECKPOINT_COPY_MAX_BYTES:-536870912}"
 "${LSS_PYTHON}" tools/archive_phase2.py \
   --dest-root "${RESULTS_ROOT}" \
   --checkpoint-dir "$(dirname "${LSS_EVAL_JSON}")" \
-  --config configs/phase3_lss.yaml \
+  --config "${LSS_CONFIG}" \
   --json "${LSS_EVAL_JSON}" \
   --json results/results.md \
   --max-bytes "${MAX_BYTES}"

@@ -62,6 +62,7 @@ def main() -> None:
             min_visibility=min_visibility,
             cache_dir=cache_dir,
             augment=None,
+            raster=str(labels.get("raster") or "round"),
         )
         missing = [
             token
