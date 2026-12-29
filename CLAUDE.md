@@ -64,6 +64,8 @@ The results row records `11aa216`, the commit at launch. Steps 4000-35180 ran on
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | phase3-lss-resnet18 | 0.2650 | 0.5258 | 0.2724 | 0.5812 | 0.2751@0.60 | 0.5462@0.30 | 0.4107 | 0.2564 | 0.1467 | 0.2665 | 0.2205 | 0.2629 | 0.5276 | 0.4949 | 0.5176 |
 
+Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, fixed from Phase 4.
+
 LSS paper (Philion and Fidler, ECCV 2020): vehicle IoU 32.07, drivable 72.94. Settings: EfficientNet-B0, images 128×352, grid 200×200 at 0.5 m from -50 to 50, depth 4.0 to 45.0 m step 1.0 m. Phase 3 used ResNet-18, 224×480, depth 1 to 45 m.
 
 Run timeline, one H200, about 1.1 s/step throughout:
@@ -80,10 +82,15 @@ Diagnostics on all 81 v1.0-mini val samples, CPU bf16 autocast, Phase 3 geometry
 - 56.4851% of in-grid frustum points changed cell (0-20 m 0.550909, 20-35 m 0.565778, 35-50 m 0.585848). Max xy error 0.286419 m. 13505 points left the grid, 4636 entered.
 - Cache raster vs cell-center raster: vehicle IoU 0.749607, drivable 0.955830, vehicle bands 0.753446 / 0.750830 / 0.738133, mean vertex offset 0.499661 cells. Floor binning and cell-center raster agree with row 120, column 110. The cache round path does not.
 - Mini val IoU of the Phase 3 checkpoint: fp32 geometry 0.2765 / 0.4885, Phase 3 bf16 geometry 0.2790 / 0.4889. Cell-center labels move that fp32 score to 0.2805 / 0.4874.
-- CPU autocast caveat: the bf16 IoU replay ran on CPU. CPU autocast casts a different set of ops than CUDA autocast. The trainval GPU diagnostic is the authoritative bf16 measurement.
+- CPU autocast caveat: the bf16 IoU replay ran on CPU. CPU autocast casts a different set of ops than CUDA autocast. The trainval GPU diagnostic is now recorded and confirms the CPU result: both paths keep frustum points in bfloat16, and the index-change rate stays near 57%.
 - Recommendation: the index and label mismatches are large, and the IoU moves are under 0.01. The Phase 3 numbers stand. The fixes go into Phase 4. A Phase 3 rerun is not warranted for these checks. Details: `docs/code_walkthrough.md`.
 
-Trainval diagnostic, on a gpu-short allocation, after `git checkout phase-4`:
+Trainval GPU diagnostic, 6019 val samples, H200, CUDA autocast:
+- autocast facts: train/eval forward in autocast = True, splat_forces_fp32 = True, phase3_geometry_ran_under_autocast = True, point_dtype = bfloat16.
+- geometry: changed_fraction 0.571440 (bands 0.553067 / 0.574857 / 0.596048), max_xy_error 0.303635 m, moved_out 969982, moved_in 390430 of 2662242749 in-grid points.
+- labels: vehicle IoU 0.767743, drivable 0.950835, vehicle_disagree_fraction 0.004005, mean_vertex_offset 0.499920 cells; vehicle by band 0.784191 / 0.773256 / 0.792875. Convention point -> row 120, col 110; cache fills 4 cells, cell-center 1; floor binning agrees.
+
+The diagnostic command, on a gpu-short allocation, after `git checkout phase-4`:
 
 ```bash
 srun --partition=gpu-short --nodes=1 --ntasks=1 --gres=gpu:h200:1 --cpus-per-task=4 --mem=32G --time=02:00:00 --pty bash
@@ -101,6 +108,15 @@ git checkout phase-4
 bash scripts/run_phase4_full.sh
 ```
 
+Phase 3 rescore on the cell-center cache, from the login node, after that cache is complete:
+
+```bash
+git checkout phase-4
+bash scripts/run_phase3_rescore.sh
+```
+
+The launcher refuses to submit if `/scratch/$USER/lss-bev-cache-cell` is incomplete. The gpu-short job scores `~/lss-results/phase3-lss-resnet18/last.pt` with `configs/phase3_rescore_cell.yaml`, fp32 geometry, and no on-the-fly raster. If that archive copy is missing, it uses `/scratch/$USER/lss-phase3/last.pt`. It writes `/scratch/$USER/lss-phase3-rescore-cell/eval.json`. Collect appends `phase3-lss-resnet18 rescored, cell-center labels` and leaves the original Phase 3 row and `/scratch/$USER/lss-phase3/eval.json` in place. The results `commit` is the hash that scored. JSON also stores `checkpoint_commit`.
+
 Loader profile, gpu-short, 8 CPUs, same as training:
 
 ```bash
@@ -114,6 +130,8 @@ Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM)
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | phase2-ipm-resnet18 (backward IPM) | 0.1148 | 0.2244 | 0.2884 | 0.7027 | 0.1188@0.40 | 0.3310@0.25 | 0.1415 | 0.1246 | 0.0936 | 0.1135 | 0.1535 | 0.0991 | 0.2228 | 0.2535 | 0.2073 |
 | phase2-view-resnet18 (MLP view transformer) | 0.0408 | 0.4786 | 0.0507 | 0.6516 | 0.0639@0.25 | 0.5036@0.30 | 0.0674 | 0.0333 | 0.0181 | 0.0414 | 0.0186 | 0.0368 | 0.4841 | 0.3857 | 0.4472 |
+
+Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, fixed from Phase 4.
 
 - IPM wins vehicles about 6x in the visible region (0.288 vs 0.051): explicit geometry generalizes; the MLP view transform memorized 4 overfit samples but does not generalize to small objects.
 - The view transformer's higher full-grid drivable IoU (0.479 vs 0.224) comes mostly from regions outside the front camera's view, where it predicts a learned road prior. Inside the visible region IPM is better (0.703 vs 0.652). Full-grid drivable IoU rewards guessing for front-only models, which is why visible-region IoU is reported alongside.
@@ -144,10 +162,11 @@ Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM)
 - `bash scripts/run_phase3_full.sh`: six-camera trainval chain. Calls the weight preflight before any submit. Checks all six camera directories. Queues 5 chained 8 h chunks, because 35,180 steps at about 1.1 s/step is longer than one slot and Phase 3 used every spare after two cancels.
 - `bash scripts/run_phase3_overfit.sh`: submits the 4-sample, 2000-step overfit on gpu-short.
 - `bash scripts/run_phase4_full.sh`: Phase 4 reference chain. Submits the cell-center cache array when that manifest is incomplete.
+- `bash scripts/run_phase3_rescore.sh`: gpu-short rescore of the Phase 3 checkpoint on the Phase 4 cell-center cache. Refuses to submit if that cache is incomplete.
 - `sbatch scripts/profile_loader.sbatch`: times the six-camera loader on gpu-short.
 
 ## Next steps (where we are now)
-1. Run the trainval GPU diagnostic. That bf16 result replaces the CPU replay.
+1. After the Phase 4 cell-center cache exists, rescore the Phase 3 checkpoint against those labels with `bash scripts/run_phase3_rescore.sh`. The row name is `phase3-lss-resnet18 rescored, cell-center labels`. The original Phase 3 eval.json and the `phase3-lss-resnet18` row stay in place.
 2. Profile the loader with `sbatch scripts/profile_loader.sbatch` before changing workers or decode.
 3. Launch the Phase 4 reference with `bash scripts/run_phase4_full.sh`. Compare later ablations with that run, not with Phase 3 0.265. Plan: `docs/phase4.md`.
 

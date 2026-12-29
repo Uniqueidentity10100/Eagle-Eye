@@ -15,6 +15,8 @@ launches.
 | slice | vehicle | drivable |
 |---|---|---|
 | full grid | 0.2650 | 0.5258 |
+
+Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, fixed from Phase 4.
 | visible, union of 6 camera footprints | 0.2724 | 0.5812 |
 | best threshold | 0.2751 at 0.60 | 0.5462 at 0.30 |
 | vehicle 0-20 / 20-35 / 35-50 m | 0.4107 / 0.2564 / 0.1467 | |
@@ -83,8 +85,22 @@ used the same autocast path, so the published score is the score of that
 path.
 
 This replay used CPU autocast. CPU autocast casts a different set of ops
-than CUDA autocast. The trainval GPU diagnostic is the authoritative bf16
-measurement.
+than CUDA autocast. The trainval GPU diagnostic is now recorded and
+confirms the CPU result.
+
+## Trainval GPU diagnostic
+
+6019 `v1.0-trainval` val samples, one H200, CUDA autocast. The tool still
+rebuilds the Phase 3 frustum without the Phase 4 fp32 guard.
+
+- autocast facts: train/eval forward in autocast = True, splat_forces_fp32 = True, phase3_geometry_ran_under_autocast = True, point_dtype = bfloat16.
+- geometry: changed_fraction 0.571440 (bands 0.553067 / 0.574857 / 0.596048), max_xy_error 0.303635 m, moved_out 969982, moved_in 390430 of 2662242749 in-grid points.
+- labels: vehicle IoU 0.767743, drivable 0.950835, vehicle_disagree_fraction 0.004005, mean_vertex_offset 0.499920 cells; vehicle by band 0.784191 / 0.773256 / 0.792875. Convention point -> row 120, col 110; cache fills 4 cells, cell-center 1; floor binning agrees.
+
+The GPU changed-cell fraction is 0.571440, against 0.564851 on the 81 mini
+CPU samples. Both measurements put more than half of the in-grid frustum
+points in a different cell under bf16. The Phase 4 splat now forces fp32
+geometry; this diagnostic still measures the Phase 3 path.
 
 ## Label alignment
 
@@ -128,8 +144,8 @@ Phase 4. A Phase 3 rerun is not warranted for these two checks. The gap
 to the paper's 0.3207 vehicle IoU is larger than either measured IoU
 move.
 
-The mini check is 81 samples on CPU. The trainval check is the gpu-short
-command in `CLAUDE.md`.
+The mini check is 81 samples on CPU. The trainval GPU numbers above are
+the 6019-sample H200 measurement.
 
 ## Phase 4 convention
 
