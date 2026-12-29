@@ -114,8 +114,6 @@ def run_step(
             loss = F.binary_cross_entropy_with_logits(logits, target)
         else:
             loss = criterion(logits, target)
-    if not torch.isfinite(loss):
-        raise RuntimeError("non-finite loss")
     scaler.scale(loss).backward()
     if grad_clip is not None and grad_clip > 0:
         if scaler.is_enabled():
@@ -124,6 +122,23 @@ def run_step(
     scaler.step(optimizer)
     scaler.update()
     return loss.detach(), logits.detach()
+
+
+class FiniteLossGuard:
+    """Sticky device flag. Host checks happen at log and save time only."""
+
+    def __init__(self, device: torch.device) -> None:
+        self.ok = torch.ones((), dtype=torch.bool, device=device)
+
+    def observe(self, loss: torch.Tensor) -> None:
+        self.ok = self.ok & torch.isfinite(loss.detach()).reshape(())
+
+    def failed(self) -> bool:
+        return not bool(self.ok.item())
+
+    def check(self) -> None:
+        if self.failed():
+            raise RuntimeError("non-finite loss")
 
 
 def apply_schedule(optimizer, step: int, total_steps: int, warmup_steps: int, base_lr: float, min_lr: float) -> float:
@@ -300,6 +315,7 @@ def main() -> None:
     min_lr = float(cfg["train"].get("min_lr", base_lr * 0.01))
     warmup_steps = int(cfg["train"].get("warmup_steps", 0 if not tracked else 500))
     log_images_every = int(cfg["train"].get("log_images_every", 0))
+    log_every = max(1, int(cfg["train"].get("log_every", 50)))
     target_steps = cfg["train"].get("steps")
     target_steps = int(target_steps) if target_steps else None
     schedule_total = {"value": None}
@@ -343,7 +359,10 @@ def main() -> None:
             "min_lr": float(sched["min_lr"]),
         }
 
+    finite_guard = FiniteLossGuard(device)
+
     def persist(path: Path) -> None:
+        finite_guard.check()
         save_checkpoint(
             path,
             model,
@@ -441,31 +460,32 @@ def main() -> None:
                         float(sched["min_lr"]),
                     )
                 batch = synthetic_batch(cfg, device)
+                loss, logits = run_step(
+                    model,
+                    optimizer,
+                    scaler,
+                    batch,
+                    device,
+                    amp,
+                    criterion,
+                    grad_clip,
+                    amp_dtype,
+                )
+                finite_guard.observe(loss)
                 try:
-                    loss, logits = run_step(
-                        model,
-                        optimizer,
-                        scaler,
-                        batch,
-                        device,
-                        amp,
-                        criterion,
-                        grad_clip,
-                        amp_dtype,
-                    )
-                except RuntimeError as exc:
-                    if "non-finite" in str(exc):
-                        progress["loss"] = float("nan")
-                        write_progress(progress_path, progress, cfg, provenance_commit)
+                    finite_guard.check()
+                except RuntimeError:
+                    progress["loss"] = float("nan")
+                    write_progress(progress_path, progress, cfg, provenance_commit)
                     raise
                 progress["loss"] = float(loss)
-                progress["lr"] = float(current_lr)
+                progress["lr"] = current_lr
                 if tracked:
-                    log.info("dummy step %d loss %.6f lr %.6g", progress["step"], float(loss), current_lr)
+                    log.info("dummy step %d loss %.6f lr %.6g", progress["step"], progress["loss"], current_lr)
                 else:
-                    log.info("dummy step %d loss %.6f", progress["step"], float(loss))
+                    log.info("dummy step %d loss %.6f", progress["step"], progress["loss"])
                 if run is not None:
-                    payload = {"loss": float(loss), "step": progress["step"], "lr": current_lr}
+                    payload = {"loss": progress["loss"], "step": progress["step"], "lr": current_lr}
                     if tracked:
                         scores = binary_counts(logits, batch[3].to(device))
                         iou = iou_from_counts(*scores)
@@ -491,6 +511,7 @@ def main() -> None:
 
         ran = 0
         save_every = max(1, int(cfg["train"]["save_every"]))
+        loss_window: list[torch.Tensor] = []
         if schedule_total["value"] is None and target_steps:
             schedule_total["value"] = int(target_steps)
         for epoch in range(progress["epoch"], int(cfg["train"]["epochs"])):
@@ -522,69 +543,85 @@ def main() -> None:
                     batch["extrinsics"],
                     batch["target"],
                 )
-                try:
-                    loss, logits = run_step(
-                        model, optimizer, scaler, batch_tensors, device, amp, criterion, grad_clip, amp_dtype
-                    )
-                except RuntimeError as exc:
-                    if "non-finite" in str(exc):
-                        progress["loss"] = float("nan")
-                        write_progress(progress_path, progress, cfg, provenance_commit)
-                    raise
-                message = "epoch %d step %d loss %.6f"
-                values = [epoch, progress["step"], float(loss)]
-                payload = {"loss": float(loss), "step": progress["step"], "epoch": epoch, "lr": current_lr}
-                progress["loss"] = float(loss)
-                progress["lr"] = float(current_lr)
-                if tracked:
-                    scores = iou_from_counts(*binary_counts(logits, batch_tensors[3].to(device)))
-                    payload["vehicle_iou"] = float(scores[0])
-                    payload["drivable_iou"] = float(scores[1])
-                    progress["vehicle_iou"] = float(scores[0])
-                    progress["drivable_iou"] = float(scores[1])
-                    image_hw = (int(batch_tensors[0].shape[-2]), int(batch_tensors[0].shape[-1]))
-                    if batch_tensors[0].shape[1] == 1:
-                        visible = frustum_mask(
-                            batch_tensors[1][:, 0].to(device),
-                            batch_tensors[2][:, 0].to(device),
-                            image_hw,
-                            cfg["bev"]["x_bound"],
-                            cfg["bev"]["y_bound"],
-                        )
-                    else:
-                        visible = surround_mask(
-                            batch_tensors[1].to(device),
-                            batch_tensors[2].to(device),
-                            image_hw,
-                            cfg["bev"]["x_bound"],
-                            cfg["bev"]["y_bound"],
-                        )
-                    visible_scores = iou_from_counts(
-                        *binary_counts(logits, batch_tensors[3].to(device), mask=visible)
-                    )
-                    payload["vehicle_iou_visible"] = float(visible_scores[0])
-                    payload["drivable_iou_visible"] = float(visible_scores[1])
-                    progress["vehicle_iou_visible"] = float(visible_scores[0])
-                    message += " vehicle_iou %.4f drivable_iou %.4f visible_v %.4f visible_d %.4f lr %.6g"
-                    values.extend(
-                        [
-                            float(scores[0]),
-                            float(scores[1]),
-                            float(visible_scores[0]),
-                            float(visible_scores[1]),
-                            current_lr,
-                        ]
-                    )
-                    log_prediction(run, progress["step"], log_images_every, batch_tensors[0], batch_tensors[3], logits)
-                log.info(message, *values)
-                if run is not None:
-                    run.log(payload)
+                loss, logits = run_step(
+                    model, optimizer, scaler, batch_tensors, device, amp, criterion, grad_clip, amp_dtype
+                )
+                finite_guard.observe(loss)
+                loss_window.append(loss.detach().float())
+                progress["lr"] = current_lr
                 progress["step"] += 1
                 progress["batch_in_epoch"] = batch_idx + 1
                 progress["epoch"] = epoch
                 ran += 1
-                write_progress(progress_path, progress, cfg, provenance_commit)
-                if progress["step"] % save_every == 0:
+                should_log = progress["step"] % log_every == 0
+                should_save = progress["step"] % save_every == 0
+                hit_budget = target_steps is not None and progress["step"] >= target_steps
+                hit_cap = args.max_steps is not None and ran >= args.max_steps
+                if should_log or should_save or hit_budget or hit_cap:
+                    try:
+                        finite_guard.check()
+                    except RuntimeError:
+                        progress["loss"] = float("nan")
+                        write_progress(progress_path, progress, cfg, provenance_commit)
+                        raise
+                if should_log:
+                    mean_loss = float(torch.stack(loss_window).mean()) if loss_window else float("nan")
+                    loss_window.clear()
+                    message = "epoch %d step %d loss %.6f"
+                    values = [epoch, progress["step"] - 1, mean_loss]
+                    payload = {
+                        "loss": mean_loss,
+                        "step": progress["step"] - 1,
+                        "epoch": epoch,
+                        "lr": current_lr,
+                    }
+                    progress["loss"] = mean_loss
+                    if tracked:
+                        target_dev = batch_tensors[3].to(device, non_blocking=True)
+                        scores = iou_from_counts(*binary_counts(logits, target_dev))
+                        payload["vehicle_iou"] = float(scores[0])
+                        payload["drivable_iou"] = float(scores[1])
+                        progress["vehicle_iou"] = float(scores[0])
+                        progress["drivable_iou"] = float(scores[1])
+                        image_hw = (int(batch_tensors[0].shape[-2]), int(batch_tensors[0].shape[-1]))
+                        if batch_tensors[0].shape[1] == 1:
+                            visible = frustum_mask(
+                                batch_tensors[1][:, 0].to(device),
+                                batch_tensors[2][:, 0].to(device),
+                                image_hw,
+                                cfg["bev"]["x_bound"],
+                                cfg["bev"]["y_bound"],
+                            )
+                        else:
+                            visible = surround_mask(
+                                batch_tensors[1].to(device),
+                                batch_tensors[2].to(device),
+                                image_hw,
+                                cfg["bev"]["x_bound"],
+                                cfg["bev"]["y_bound"],
+                            )
+                        visible_scores = iou_from_counts(*binary_counts(logits, target_dev, mask=visible))
+                        payload["vehicle_iou_visible"] = float(visible_scores[0])
+                        payload["drivable_iou_visible"] = float(visible_scores[1])
+                        progress["vehicle_iou_visible"] = float(visible_scores[0])
+                        message += " vehicle_iou %.4f drivable_iou %.4f visible_v %.4f visible_d %.4f lr %.6g"
+                        values.extend(
+                            [
+                                float(scores[0]),
+                                float(scores[1]),
+                                float(visible_scores[0]),
+                                float(visible_scores[1]),
+                                current_lr,
+                            ]
+                        )
+                        log_prediction(
+                            run, progress["step"] - 1, log_images_every, batch_tensors[0], batch_tensors[3], logits
+                        )
+                    log.info(message, *values)
+                    if run is not None:
+                        run.log(payload)
+                    write_progress(progress_path, progress, cfg, provenance_commit)
+                if should_save:
                     persist(last_path)
                 # Counters now match the optimizer update. A pending walltime
                 # save has to happen here, before DONE or another batch.
@@ -598,6 +635,18 @@ def main() -> None:
                     persist(last_path)
                     log.info("stopping after %d step(s) this process", ran)
                     return
+            if loss_window:
+                try:
+                    finite_guard.check()
+                except RuntimeError:
+                    progress["loss"] = float("nan")
+                    write_progress(progress_path, progress, cfg, provenance_commit)
+                    raise
+                mean_loss = float(torch.stack(loss_window).mean())
+                loss_window.clear()
+                progress["loss"] = mean_loss
+                log.info("epoch %d step %d loss %.6f", epoch, max(progress["step"] - 1, 0), mean_loss)
+                write_progress(progress_path, progress, cfg, provenance_commit)
             progress["epoch"] = epoch + 1
             progress["batch_in_epoch"] = 0
             persist(last_path)

@@ -65,6 +65,7 @@ train:
   focal: false
   focal_gamma: 2.0
   save_every: 1000
+  log_every: 50
   log_images_every: 200
   checkpoint_dir: /scratch/${USER}/lss-phase4
 wandb:

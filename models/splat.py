@@ -5,9 +5,8 @@ bins, then mapped into the reference ego frame with the extrinsic. Points
 are summed into the configured x/y cells (200 by 200 for the default
 bounds). Cells no ray hits stay zero.
 
-The default sum is scatter_add. index_add, a sorted cumsum, and a
-sort-then-scatter path are opt-in. They write the same cells. Floating
-point addition order can differ, so a match is checked with a tolerance.
+The default sum is scatter_add. index_add is opt-in. Cumsum and
+sort-scatter were measured slower on the H200 step profile and are gone.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ import torch.nn as nn
 
 from data.geometry import grid_size
 
-SPLAT_METHODS = ("scatter_add", "index_add", "cumsum", "sort_scatter")
+SPLAT_METHODS = ("scatter_add", "index_add")
 
 
 def feature_pixel_centers(
@@ -161,73 +160,6 @@ def splat_index_add(
     return canvas.view(batch, rows * cols, channels).permute(0, 2, 1).reshape(batch, channels, rows, cols)
 
 
-def splat_cumsum(
-    features: torch.Tensor,
-    points: torch.Tensor,
-    x_bound,
-    y_bound,
-) -> torch.Tensor:
-    """Sort by BEV cell, cumsum, then take interval sums.
-
-    This is the Lift-Splat-Shoot prefix-sum trick. Invalid points are
-    zeroed and ranked into a dump bin past the last cell, so the path
-    never boolean-indexes a variable-length subset. Interval ends use a
-    dense write into that extra bin, which is then dropped.
-    """
-    batch, _cameras, channels, _bins, _height, _width = features.shape
-    row, col, valid, rows, cols = _bev_ranks(points, x_bound, y_bound)
-    flat = _flat_features(features)
-    flat = flat * valid.reshape(batch, 1, -1).to(flat.dtype)
-    n_cells = rows * cols
-    ranks = (row.clamp(0, rows - 1) * cols + col.clamp(0, cols - 1)).reshape(batch, -1)
-    ranks = torch.where(valid.reshape(batch, -1), ranks, ranks.new_full((), n_cells))
-    canvases = []
-    for batch_index in range(batch):
-        order = torch.argsort(ranks[batch_index])
-        sorted_ranks = ranks[batch_index, order]
-        sorted_feats = flat[batch_index][:, order]
-        prefix = torch.cumsum(sorted_feats, dim=1)
-        n_points = int(sorted_ranks.shape[0])
-        ends = torch.ones(n_points, dtype=torch.bool, device=sorted_ranks.device)
-        starts = torch.ones(n_points, dtype=torch.bool, device=sorted_ranks.device)
-        if n_points > 1:
-            rank_change = sorted_ranks[:-1] != sorted_ranks[1:]
-            ends[:-1] = rank_change
-            starts[1:] = rank_change
-        positions = torch.arange(n_points, device=sorted_ranks.device)
-        start_pos = torch.where(starts, positions, torch.zeros_like(positions))
-        start_pos = torch.cummax(start_pos, dim=0).values
-        prev_index = (start_pos - 1).clamp(min=0)
-        prefix_before = prefix[:, prev_index]
-        prefix_before = torch.where(start_pos.view(1, -1) > 0, prefix_before, torch.zeros_like(prefix_before))
-        interval = prefix - prefix_before
-        write = torch.where(ends.view(1, -1), interval, torch.zeros_like(interval))
-        canvas = flat.new_zeros(channels, n_cells + 1)
-        canvas.scatter_add_(1, sorted_ranks.unsqueeze(0).expand(channels, -1), write)
-        canvases.append(canvas[:, :n_cells])
-    return torch.stack(canvases, dim=0).view(batch, channels, rows, cols)
-
-
-def splat_sort_scatter(
-    features: torch.Tensor,
-    points: torch.Tensor,
-    x_bound,
-    y_bound,
-) -> torch.Tensor:
-    """Sort by cell index, then scatter_add. Same cells as the default sum."""
-    batch, _cameras, channels, _bins, _height, _width = features.shape
-    row, col, valid, rows, cols = _bev_ranks(points, x_bound, y_bound)
-    flat = _flat_features(features)
-    flat = flat * valid.reshape(batch, 1, -1).to(flat.dtype)
-    ranks = (row.reshape(batch, -1).clamp(0, rows - 1) * cols + col.reshape(batch, -1).clamp(0, cols - 1))
-    canvas = flat.new_zeros(batch, channels, rows * cols)
-    for batch_index in range(batch):
-        order = torch.argsort(ranks[batch_index])
-        sorted_index = ranks[batch_index, order].unsqueeze(0).expand(channels, -1)
-        canvas[batch_index].scatter_add_(1, sorted_index, flat[batch_index][:, order])
-    return canvas.view(batch, channels, rows, cols)
-
-
 def splat_to_bev(
     features: torch.Tensor,
     points: torch.Tensor,
@@ -245,11 +177,7 @@ def splat_to_bev(
         raise ValueError(f"splat method must be one of {SPLAT_METHODS}, got {method}")
     if method == "scatter_add":
         return splat_scatter_add(features, points, x_bound, y_bound)
-    if method == "index_add":
-        return splat_index_add(features, points, x_bound, y_bound)
-    if method == "cumsum":
-        return splat_cumsum(features, points, x_bound, y_bound)
-    return splat_sort_scatter(features, points, x_bound, y_bound)
+    return splat_index_add(features, points, x_bound, y_bound)
 
 
 class Splat(nn.Module):

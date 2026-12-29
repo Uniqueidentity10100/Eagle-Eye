@@ -156,6 +156,28 @@ Training-step profile, gpu-short, batches preloaded:
 sbatch scripts/profile_train_step.sbatch
 ```
 
+Explorer H200 step profile, `phase4_lss.yaml`, batch 16, preloaded:
+candidate step times 49-56 ms (index_add 53.9, cache_frustum_grid 48.9,
+fused_lift 49.1, channels_last 55.7), compile 27.9, cumsum 329,
+sort_scatter 196. Training ran at about 1100 ms/step, so the GPU step is
+about 5% of it. The bottleneck is per-step host work: `utils/visibility.py`
+(`.cpu().numpy()`, `np.linalg.inv`, a Python loop over 96 camera masks)
+and about 25 `float()` syncs in `train.py` for logging, plus the loader
+(0.29 s/batch at 6 workers, 0.20 at 8). Cumsum and sort_scatter are
+dropped. Speedup candidates stay opt-in. The default train loop now keeps
+loss on device, logs the interval mean every `train.log_every` steps
+(50 in the Phase 4 config), computes IoU and visible IoU only then, and
+builds the visible mask on GPU. A sticky device flag records any
+non-finite loss and is checked at log time and before every checkpoint
+save, so a bad step cannot overwrite `last.pt`.
+
+End-to-end throughput, gpu-short, 8 workers, 16 CPUs, about 300 real
+steps before (`9c45dbc`) and after:
+
+```bash
+sbatch scripts/throughput_phase4.sbatch
+```
+
 ## Phase 2 trainval results (commit 45c959ab1e7a, seed 42, v1.0-trainval/val, 6019 samples)
 Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM) and 2 h 10 min (view), about 0.2 s/step. Final train-batch visible vehicle IoU for IPM was 0.249 vs 0.288 on val (no overfitting gap). Full table: `results/results.md`.
 
@@ -199,10 +221,11 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - `bash scripts/run_phase3_rescore.sh`: gpu-short rescore of the Phase 3 checkpoint on the Phase 4 cell-center cache. Refuses to submit if that cache is incomplete.
 - `sbatch scripts/profile_loader.sbatch`: times the six-camera loader on gpu-short.
 - `sbatch scripts/profile_train_step.sbatch`: times one training step on gpu-short, data loading excluded.
+- `sbatch scripts/throughput_phase4.sbatch`: times about 300 real Phase 4 steps before `9c45dbc` and after the cheap-metrics change. Throwaway dirs only.
 
 ## Next steps (where we are now)
 1. After the Phase 4 cell-center cache exists, rescore the Phase 3 checkpoint against those labels with `bash scripts/run_phase3_rescore.sh`. The row name is `phase3-lss-resnet18 rescored, cell-center labels`. The original Phase 3 eval.json and the `phase3-lss-resnet18` row stay in place.
-2. The loader profile is recorded above. Next, profile the training step with `sbatch scripts/profile_train_step.sbatch`.
+2. The step profile is recorded above. Next, measure end-to-end s/step with `sbatch scripts/throughput_phase4.sbatch`.
 3. Launch the Phase 4 reference with `bash scripts/run_phase4_full.sh`. Compare later ablations with that run, not with Phase 3 0.265. Plan: `docs/phase4.md`.
 
 ## Interview log (bugs worth explaining)

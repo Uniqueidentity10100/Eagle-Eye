@@ -460,8 +460,70 @@ def output_agreement(baseline: torch.Tensor, candidate: torch.Tensor) -> tuple[f
     return float(delta.max()), float(delta.mean())
 
 
+def _flat_grads(model: torch.nn.Module) -> torch.Tensor:
+    pieces = []
+    for param in model.parameters():
+        if param.grad is None:
+            pieces.append(torch.zeros(param.numel(), device=param.device, dtype=torch.float32))
+        else:
+            pieces.append(param.grad.detach().float().reshape(-1))
+    if not pieces:
+        return torch.zeros(1)
+    return torch.cat(pieces)
+
+
+def measure_default_noise_floor(cfg, batch, device, amp, amp_dtype) -> dict:
+    """Default forward/backward twice on the same batch. CUDA scatter_add is noisy."""
+    images, intrinsics, extrinsics, target = to_device(batch, device)
+    set_seed(int(cfg["seed"]))
+    model = build_model(clone_cfg(cfg)).to(device)
+    criterion = BEVLoss(
+        pos_weight_vehicle=float(cfg["train"].get("pos_weight_vehicle", 5.0)),
+        vehicle_weight=float(cfg["train"].get("vehicle_loss_weight", 1.0)),
+        drivable_weight=float(cfg["train"].get("drivable_loss_weight", 1.0)),
+    ).to(device)
+
+    def one_pass():
+        model.train()
+        model.zero_grad(set_to_none=True)
+        with autocast(amp, amp_dtype):
+            logits = model(images, intrinsics, extrinsics)
+            loss = criterion(logits, target)
+        loss.backward()
+        return logits.detach().float(), _flat_grads(model), float(loss.detach())
+
+    logits_a, grads_a, loss_a = one_pass()
+    logits_b, grads_b, loss_b = one_pass()
+    out_max, out_mean = output_agreement(logits_a, logits_b)
+    grad_max, grad_mean = output_agreement(grads_a, grads_b)
+    floor = {
+        "output_max_abs": out_max,
+        "output_mean_abs": out_mean,
+        "grad_max_abs": grad_max,
+        "grad_mean_abs": grad_mean,
+        "loss_abs": abs(loss_a - loss_b),
+    }
+    print(
+        "default vs default noise floor "
+        f"output_max_abs {out_max:.6g} output_mean_abs {out_mean:.6g} "
+        f"grad_max_abs {grad_max:.6g} grad_mean_abs {grad_mean:.6g} "
+        f"loss_abs {floor['loss_abs']:.6g}"
+    )
+    del model
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    return floor
+
+
+def agreement_limit(floor_max: float, multiple: float = 5.0, abs_min: float = 1e-5) -> float:
+    return max(multiple * float(floor_max), abs_min)
+
+
 def benchmark_speedups(cfg, batch, device, amp, amp_dtype, warmup: int, steps: int) -> None:
-    print("speedup candidates on the same preloaded batch; estimates until this table is filled on GPU")
+    print("speedup candidates on the same preloaded batch; judged against the default noise floor")
+    floor = measure_default_noise_floor(cfg, batch, device, amp, amp_dtype)
+    output_tol = agreement_limit(floor["output_max_abs"])
+    print(f"agreement limit output_max_abs {output_tol:.6g} (5x floor, min 1e-5)")
     images, intrinsics, extrinsics, target = to_device(batch, device)
     base_cfg = clone_cfg(cfg)
     set_seed(int(cfg["seed"]))
@@ -472,8 +534,6 @@ def benchmark_speedups(cfg, batch, device, amp, amp_dtype, warmup: int, steps: i
             baseline = baseline_model(images, intrinsics, extrinsics).float()
     candidates = [
         ("index_add", {"splat": "index_add"}),
-        ("cumsum", {"splat": "cumsum"}),
-        ("sort_scatter", {"splat": "sort_scatter"}),
         ("cache_frustum_grid", {"cache_frustum_grid": True}),
         ("fused_lift", {"fused_lift": True}),
         ("channels_last", {"channels_last": True}),
@@ -516,7 +576,7 @@ def benchmark_speedups(cfg, batch, device, amp, amp_dtype, warmup: int, steps: i
             step_ms = elapsed_ms(device, started) / max(1, steps)
             print(
                 f"speedup {name} max_abs {max_abs:.6g} mean_abs {mean_abs:.6g} "
-                f"step_ms {step_ms:.3f} agree {max_abs < 5e-3}"
+                f"step_ms {step_ms:.3f} agree {max_abs <= output_tol} limit {output_tol:.6g}"
             )
         except Exception as exc:
             print(f"speedup {name} failed: {type(exc).__name__}: {exc}")

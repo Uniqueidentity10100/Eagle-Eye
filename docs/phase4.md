@@ -128,6 +128,14 @@ with batches already on the host:
 sbatch scripts/profile_train_step.sbatch
 ```
 
+Explorer H200, `phase4_lss.yaml`, batch 16, preloaded: candidate step
+times 49-56 ms (index_add 53.9, cache_frustum_grid 48.9, fused_lift 49.1,
+channels_last 55.7), compile 27.9, cumsum 329, sort_scatter 196.
+Training ran at about 1100 ms/step, so the GPU step is about 5% of it.
+The bottleneck is per-step host work in `utils/visibility.py` and the
+`float()` syncs in `train.py`, plus the loader (0.29 s/batch at 6
+workers, 0.20 at 8). Cumsum and sort_scatter are dropped.
+
 The job uses `configs/phase4_lss.yaml` when the cell-center cache is
 complete, otherwise `configs/phase3_lss.yaml`, and prints which one.
 It does not write checkpoints. Expect stage times for encoder, lift,
@@ -139,18 +147,13 @@ tables; nvidia-smi utilization; and
 /opt/anaconda3/bin/python tools/profile_train_step.py --dummy --device cpu --tiny --batch-size 1 --image-size 32 64
 ```
 
-Static scan of the training path, before the GPU numbers:
-
-- `train.py` calls `float(loss)` and `float(scores[...])` every step. Those
-  are `.item()` syncs.
-- `torch.isfinite(loss)` is a host bool and syncs.
-- `utils/visibility.py` builds the visible-region mask on the CPU every
-  step: `.cpu().numpy()`, a Python loop over cameras, and `numpy.linalg.inv`.
-  For six cameras and batch 16 that is 96 host masks.
-- wandb image logging copies a camera, the target, and the logits to host
-  every `log_images_every` steps.
-- Default splat uses `scatter_add` on device. The opt-in cumsum and
-  sort-scatter paths `argsort` on the same device as the ranks.
+The step profile found the host work, not the GPU kernels. After that
+measurement the default loop keeps the loss on device, logs the interval
+mean every `train.log_every` steps, and builds the visible mask on GPU.
+A sticky device flag records a non-finite loss and is checked at log
+time and before a checkpoint save. wandb image logging still copies a
+camera, the target, and the logits to host every `log_images_every`
+steps. Default splat stays `scatter_add`.
 
 ## Speedup candidates
 
@@ -183,4 +186,12 @@ forward on a fixed batch.
    The unit test uses `backend="eager"`. Cluster compile still needs the
    gpu-short job.
 
-Do not change the Phase 4 reference math until that profile is back.
+The Phase 4 reference math stays scatter_add, a fresh pixel grid, and
+eager convolutions. Host-side logging is cheaper: loss stays on device,
+metrics run every `train.log_every` steps, and the visible mask is
+vectorized on GPU. Those changes do not alter the loss or the optimizer.
+Measure end-to-end s/step with:
+
+```bash
+sbatch scripts/throughput_phase4.sbatch
+```

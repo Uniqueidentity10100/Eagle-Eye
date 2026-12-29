@@ -51,21 +51,43 @@ def ground_border(
     return np.stack(kept, axis=0)
 
 
-def _ground_line(u: float, image_h: int, intrinsic: torch.Tensor, extrinsic: torch.Tensor) -> tuple[np.ndarray, np.ndarray] | None:
-    """Two ground hits of one image column, near then far. None if that column misses z = 0."""
-    rows = torch.linspace(float(image_h - 1), 0.0, 24, device=intrinsic.device, dtype=intrinsic.dtype)
-    cols = torch.full((24,), float(u), device=intrinsic.device, dtype=intrinsic.dtype)
-    xy, valid = pixels_to_ground(torch.stack((cols, rows), dim=-1), intrinsic, extrinsic)
-    hits = xy.detach().cpu().numpy()[valid.detach().cpu().numpy()]
-    if len(hits) < 2:
-        return None
-    return hits[0].astype(np.float64), hits[-1].astype(np.float64)
+def _ground_line(
+    u: float,
+    image_h: int,
+    intrinsics: torch.Tensor,
+    extrinsics: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Near and far ground hits of one image column, batched over cameras.
+
+    Returns origin (B, 2), far hit (B, 2), and a mask that is true when that
+    column has at least two ground hits. Matches the old host path: first and
+    last valid sample along the column, from the bottom of the image up.
+    """
+    samples = 24
+    rows = torch.linspace(
+        float(image_h - 1),
+        0.0,
+        samples,
+        device=intrinsics.device,
+        dtype=intrinsics.dtype,
+    )
+    cols = torch.full((samples,), float(u), device=intrinsics.device, dtype=intrinsics.dtype)
+    uv = torch.stack((cols, rows), dim=-1)
+    xy, valid = pixels_to_ground(uv, intrinsics[:, None, :, :], extrinsics[:, None, :, :])
+    index = torch.arange(samples, device=intrinsics.device)
+    first = torch.where(valid, index, torch.full_like(index, samples)).amin(dim=1)
+    last = torch.where(valid, index, torch.full_like(index, -1)).amax(dim=1)
+    ok = valid.sum(dim=1) >= 2
+    gather = first.clamp(max=samples - 1)
+    near = xy.gather(1, gather.view(-1, 1, 1).expand(-1, 1, 2)).squeeze(1)
+    far = xy.gather(1, last.clamp(min=0).view(-1, 1, 1).expand(-1, 1, 2)).squeeze(1)
+    return near, far, ok
 
 
-def _cross(origin: np.ndarray, toward: np.ndarray, point: np.ndarray) -> np.ndarray:
+def _cross(origin: torch.Tensor, toward: torch.Tensor, point: torch.Tensor) -> torch.Tensor:
     direction = toward - origin
-    delta = point - origin
-    return direction[0] * delta[..., 1] - direction[1] * delta[..., 0]
+    delta = point - origin[:, None, None, :]
+    return direction[:, 0, None, None] * delta[..., 1] - direction[:, 1, None, None] * delta[..., 0]
 
 
 def frustum_mask(
@@ -97,32 +119,30 @@ def frustum_mask(
     rows, cols = grid_size(x_bound, y_bound)
     x_min, _x_max, dx = (float(value) for value in x_bound)
     y_min, _y_max, dy = (float(value) for value in y_bound)
-    x_center = x_min + (np.arange(rows) + 0.5) * dx
-    y_center = y_min + (np.arange(cols) + 0.5) * dy
-    xx, yy = np.meshgrid(x_center, y_center, indexing="ij")
-    centers = np.stack([xx, yy], axis=-1)
-    radius = np.hypot(xx, yy)
+    device = extrinsics.device
+    dtype = torch.float32
+    x_center = x_min + (torch.arange(rows, device=device, dtype=dtype) + 0.5) * dx
+    y_center = y_min + (torch.arange(cols, device=device, dtype=dtype) + 0.5) * dy
+    xx, yy = torch.meshgrid(x_center, y_center, indexing="ij")
+    centers = torch.stack((xx, yy), dim=-1)
+    radius = torch.hypot(xx, yy)
     image_h, image_w = (int(image_hw[0]), int(image_hw[1]))
-    masks = []
-    for intrinsic, extrinsic in zip(intrinsics, extrinsics):
-        left = _ground_line(0.0, image_h, intrinsic, extrinsic)
-        right = _ground_line(float(image_w - 1), image_h, intrinsic, extrinsic)
-        center_line = _ground_line(0.5 * (image_w - 1), image_h, intrinsic, extrinsic)
-        if left is None or right is None or center_line is None:
-            masks.append(torch.zeros((rows, cols), dtype=torch.bool))
-            continue
-        left_sign = float(_cross(left[0], left[1], center_line[0]))
-        right_sign = float(_cross(right[0], right[1], center_line[0]))
-        left_cross = _cross(left[0], left[1], centers)
-        right_cross = _cross(right[0], right[1], centers)
-        between = (left_cross * left_sign >= 0.0) & (right_cross * right_sign >= 0.0)
-        flat = centers.reshape(-1, 2)
-        homo = np.concatenate([flat, np.zeros((flat.shape[0], 1)), np.ones((flat.shape[0], 1))], axis=1)
-        camera_from_ego = np.linalg.inv(extrinsic.detach().cpu().numpy().astype(np.float64))
-        depth = (camera_from_ego @ homo.T)[2].reshape(rows, cols)
-        inside = between & (depth > 0.1) & (radius <= float(max_range) + 1e-6)
-        masks.append(torch.from_numpy(np.ascontiguousarray(inside)))
-    return torch.stack(masks, dim=0).to(device=extrinsics.device)
+    left_o, left_f, left_ok = _ground_line(0.0, image_h, intrinsics, extrinsics)
+    right_o, right_f, right_ok = _ground_line(float(image_w - 1), image_h, intrinsics, extrinsics)
+    center_o, _center_f, center_ok = _ground_line(0.5 * (image_w - 1), image_h, intrinsics, extrinsics)
+    usable = left_ok & right_ok & center_ok
+    left_sign = _cross(left_o, left_f, center_o.unsqueeze(1).unsqueeze(1))
+    right_sign = _cross(right_o, right_f, center_o.unsqueeze(1).unsqueeze(1))
+    left_cross = _cross(left_o, left_f, centers)
+    right_cross = _cross(right_o, right_f, centers)
+    between = (left_cross * left_sign >= 0.0) & (right_cross * right_sign >= 0.0)
+    ones = torch.ones(rows, cols, device=device, dtype=dtype)
+    zeros = torch.zeros(rows, cols, device=device, dtype=dtype)
+    homo = torch.stack((xx, yy, zeros, ones), dim=-1).reshape(1, rows * cols, 4)
+    camera_from_ego = torch.linalg.inv(extrinsics.to(dtype=dtype))
+    depth = torch.matmul(camera_from_ego, homo.transpose(1, 2))[:, 2].reshape(-1, rows, cols)
+    inside = between & (depth > 0.1) & (radius <= float(max_range) + 1e-6) & usable[:, None, None]
+    return inside
 
 
 def surround_mask(

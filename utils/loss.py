@@ -33,16 +33,24 @@ class BEVLoss(nn.Module):
         self.drivable_weight = float(drivable_weight)
         self.focal = bool(focal)
         self.focal_gamma = float(focal_gamma)
+        self.register_buffer(
+            "pos_weight",
+            torch.tensor([self.pos_weight_vehicle, 1.0], dtype=torch.float32).view(1, 2, 1, 1),
+        )
+        self.register_buffer(
+            "class_weights",
+            torch.tensor([self.vehicle_weight, self.drivable_weight], dtype=torch.float32),
+        )
 
     def forward(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         if logits.shape != target.shape or logits.shape[1] != 2:
             raise ValueError(f"expected matching (B, 2, H, W) tensors, got {tuple(logits.shape)} and {tuple(target.shape)}")
-        pos_weight = logits.new_tensor([self.pos_weight_vehicle, 1.0]).view(1, 2, 1, 1)
+        pos_weight = self.pos_weight.to(device=logits.device, dtype=logits.dtype)
         per_cell = F.binary_cross_entropy_with_logits(logits, target, pos_weight=pos_weight, reduction="none")
         if self.focal:
             probability = torch.sigmoid(logits)
             p_t = torch.where(target >= 0.5, probability, 1.0 - probability)
             per_cell = per_cell * (1.0 - p_t).pow(self.focal_gamma)
         per_class = per_cell.mean(dim=(0, 2, 3))
-        weights = logits.new_tensor([self.vehicle_weight, self.drivable_weight])
+        weights = self.class_weights.to(device=logits.device, dtype=logits.dtype)
         return (per_class * weights).sum()
