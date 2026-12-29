@@ -174,6 +174,7 @@ def test_phase4_scripts_and_encoder_checks():
     subprocess.check_call(["bash", "-n", "scripts/cache_phase4.sbatch"], cwd=ROOT)
     subprocess.check_call(["bash", "-n", "scripts/finalize_phase4_cache.sbatch"], cwd=ROOT)
     subprocess.check_call(["bash", "-n", "scripts/profile_loader.sbatch"], cwd=ROOT)
+    subprocess.check_call(["bash", "-n", "scripts/profile_train_step.sbatch"], cwd=ROOT)
     collect = (ROOT / "scripts" / "collect_phase3.sbatch").read_text()
     assert 'LSS_CONFIG="${LSS_CONFIG:-configs/phase3_lss.yaml}"' in collect
     assert '--config "${LSS_CONFIG}"' in collect
@@ -255,8 +256,10 @@ def test_profile_loader_measures_steady_state_and_keeps_train_defaults():
     assert 'jpeg_decode: str = "full"' in dataset
     assert "require_cache: bool = False" in dataset
     phase4 = load_config(ROOT / "configs" / "phase4_lss.yaml")
+    phase3 = load_config(ROOT / "configs" / "phase3_lss.yaml")
     assert "jpeg_decode" not in phase4["data"]
-    assert phase4["data"]["num_workers"] == 6
+    assert phase4["data"]["num_workers"] == 8
+    assert phase3["data"]["num_workers"] == 6
     train = (ROOT / "train.py").read_text()
     assert "non_blocking=True" in train
 

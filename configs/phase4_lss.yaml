@@ -16,7 +16,8 @@ data:
     - CAM_BACK_LEFT
     - CAM_BACK_RIGHT
   image_size: [224, 480]
-  num_workers: 6
+  # Eight workers matched the loader profile. Full JPEG decode stays the default.
+  num_workers: 8
 classes:
   - vehicle
   - drivable

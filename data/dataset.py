@@ -151,8 +151,9 @@ class NuScenesBEVDataset(Dataset):
         return self._maps[location]
 
     def _load_image(self, path: str, intrinsic: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        # Training keeps the full JPEG decode. "reduced" is a profiler-only
-        # alternative: decode at half resolution, then resize to image_size.
+        # Training keeps the full JPEG decode unless data.jpeg_decode is
+        # "reduced": decode at half resolution, then resize to image_size.
+        # Intrinsics still scale from the original sensor size.
         flag = cv2.IMREAD_REDUCED_COLOR_2 if self.jpeg_decode == "reduced" else cv2.IMREAD_COLOR
         bgr = cv2.imread(path, flag)
         if bgr is None:

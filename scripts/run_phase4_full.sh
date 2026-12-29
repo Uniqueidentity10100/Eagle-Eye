@@ -100,21 +100,26 @@ if [[ -f "${LSS_DIR}/DONE" ]]; then
 else
   prev=""
   for ((i = 1; i <= CHUNKS; i++)); do
+    # Phase 4 uses 8 loader workers. Command-line --cpus-per-task overrides
+    # the Phase 3 sbatch default of 8 CPUs. Phase 3 launches stay at 8.
     if [[ "${i}" -eq 1 && -n "${first_dep}" ]]; then
       id="$(sbatch --parsable --dependency="${first_dep}" \
         --job-name=lss-phase4 \
+        --cpus-per-task=16 \
         --mail-user="${MAIL_USER}" \
         --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${JOBS_FILE}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}" \
         scripts/train_phase3.sbatch)"
     elif [[ "${i}" -gt 1 ]]; then
       id="$(sbatch --parsable --dependency=afterany:"${prev}" \
         --job-name=lss-phase4 \
+        --cpus-per-task=16 \
         --mail-user="${MAIL_USER}" \
         --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${JOBS_FILE}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}" \
         scripts/train_phase3.sbatch)"
     else
       id="$(sbatch --parsable \
         --job-name=lss-phase4 \
+        --cpus-per-task=16 \
         --mail-user="${MAIL_USER}" \
         --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${JOBS_FILE}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}" \
         scripts/train_phase3.sbatch)"
