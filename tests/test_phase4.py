@@ -23,7 +23,7 @@ from data.geometry import ego_xy_to_bev_rc
 from models.splat import frustum_points, splat_to_bev
 from train import load_chunk_history, write_chunk_record
 from utils.config import load_config
-from utils.results import HEADER, merge_results_table, result_row
+from utils.results import HEADER, filesystem_slug, merge_results_table, result_row, run_file_slug, write_results
 
 BOUNDS = (-50.0, 50.0, 0.5)
 
@@ -189,6 +189,7 @@ def test_phase3_rescore_uses_cell_center_cache_and_a_separate_row(tmp_path):
     phase4 = load_config(ROOT / "configs" / "phase4_lss.yaml")
     rescore = load_config(ROOT / "configs" / "phase3_rescore_cell.yaml")
     assert rescore["run"]["name"] == "phase3-lss-resnet18 rescored, cell-center labels"
+    assert rescore["run"]["slug"] == "phase3-lss-resnet18-rescored-cell"
     assert rescore["model"] == phase3["model"]
     assert rescore["data"]["image_size"] == phase3["data"]["image_size"]
     assert rescore["data"]["cameras"] == phase3["data"]["cameras"]
@@ -384,3 +385,55 @@ def test_phase2_meta_without_raster_stays_readable(tmp_path):
         assert "does not match" in str(exc)
     else:
         raise AssertionError("a Phase 2 cache was accepted as a cell-center cache")
+
+
+def test_run_slug_keeps_simple_names_and_sanitizes_labels():
+    assert filesystem_slug("phase3-lss-resnet18") == "phase3-lss-resnet18"
+    assert filesystem_slug("phase2-ipm-resnet18") == "phase2-ipm-resnet18"
+    assert filesystem_slug("phase4-lss-resnet18") == "phase4-lss-resnet18"
+    label = "phase3-lss-resnet18 rescored, cell-center labels"
+    assert filesystem_slug(label) == "phase3-lss-resnet18-rescored-cell-center-labels"
+    assert run_file_slug(label) == "phase3-lss-resnet18-rescored-cell-center-labels"
+    assert run_file_slug(label, "phase3-lss-resnet18-rescored-cell") == "phase3-lss-resnet18-rescored-cell"
+    assert filesystem_slug("../etc/passwd") == "etc-passwd"
+    assert filesystem_slug("   ") == "eval"
+    rescore = load_config(ROOT / "configs" / "phase3_rescore_cell.yaml")
+    assert run_file_slug(rescore["run"]["name"], rescore["run"]["slug"]) == "phase3-lss-resnet18-rescored-cell"
+    phase3 = load_config(ROOT / "configs" / "phase3_lss.yaml")
+    assert run_file_slug(phase3["run"]["name"], phase3["run"].get("slug")) == "phase3-lss-resnet18"
+
+
+def test_write_results_uses_a_slug_and_keeps_the_human_label(tmp_path):
+    payload = _payload("phase3-lss-resnet18 rescored, cell-center labels", 0.2700)
+    payload["slug"] = "phase3-lss-resnet18-rescored-cell"
+    json_path, table = write_results(tmp_path, payload)
+    assert json_path.name.startswith("phase3-lss-resnet18-rescored-cell-")
+    assert json_path.name.endswith(".json")
+    assert " " not in json_path.name
+    assert "," not in json_path.name
+    saved = json.loads(json_path.read_text())
+    assert saved["run"] == "phase3-lss-resnet18 rescored, cell-center labels"
+    assert saved["slug"] == "phase3-lss-resnet18-rescored-cell"
+    text = table.read_text()
+    assert "| phase3-lss-resnet18 rescored, cell-center labels |" in text
+    simple = _payload("phase3-lss-resnet18", 0.2650)
+    simple_path, _table = write_results(tmp_path, simple)
+    assert simple_path.name.startswith("phase3-lss-resnet18-")
+    assert "rescored" not in simple_path.name
+
+
+def test_archive_dest_uses_the_run_slug(tmp_path):
+    from tools.archive_phase2 import _run_name
+
+    rescore = ROOT / "configs" / "phase3_rescore_cell.yaml"
+    phase3 = ROOT / "configs" / "phase3_lss.yaml"
+    phase2 = ROOT / "configs" / "phase2_front.yaml"
+    assert _run_name(rescore) == "phase3-lss-resnet18-rescored-cell"
+    assert _run_name(phase3) == "phase3-lss-resnet18"
+    assert _run_name(phase2) == "phase2-ipm-resnet18"
+    messy = tmp_path / "messy.yaml"
+    messy.write_text("run:\n  name: phase3-lss-resnet18 rescored, cell-center labels\n")
+    assert _run_name(messy) == "phase3-lss-resnet18-rescored-cell-center-labels"
+    collect = (ROOT / "scripts" / "collect_phase3_rescore.sbatch").read_text()
+    assert "tools/archive_phase2.py" in collect
+    assert "configs/phase3_rescore_cell.yaml" in collect

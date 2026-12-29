@@ -1,10 +1,18 @@
-"""Append one eval run to results/results.md and write a JSON snapshot."""
+"""Append one eval run to results/results.md and write a JSON snapshot.
+
+The JSON file name uses a filesystem-safe slug. The markdown row keeps
+the human-readable run label.
+"""
 
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
+
+_UNSAFE_SLUG = re.compile(r"[^A-Za-z0-9._-]+")
+_MULTI_HYPHEN = re.compile(r"-{2,}")
 
 COLUMNS = (
     "when",
@@ -97,10 +105,30 @@ def result_row(payload: dict) -> str:
     return "| " + " | ".join(cells) + " |\n"
 
 
+def filesystem_slug(text: str, fallback: str = "eval") -> str:
+    """Turn a run label into one filesystem-safe path segment.
+
+    Simple names such as phase3-lss-resnet18 stay unchanged. Spaces,
+    commas, slashes, and other punctuation become hyphens.
+    """
+    slug = _UNSAFE_SLUG.sub("-", str(text or "").strip())
+    slug = _MULTI_HYPHEN.sub("-", slug).strip("-._")
+    if not slug or slug in {".", ".."}:
+        return fallback
+    return slug
+
+
+def run_file_slug(name: str | None = None, slug: str | None = None, fallback: str = "eval") -> str:
+    """Prefer an explicit slug, otherwise slug the human-readable run name."""
+    if slug:
+        return filesystem_slug(str(slug), fallback=fallback)
+    return filesystem_slug(str(name or fallback), fallback=fallback)
+
+
 def write_results(directory: Path, payload: dict) -> tuple[Path, Path]:
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    name = str(payload.get("run") or "eval").replace("/", "-")
+    name = run_file_slug(payload.get("run"), payload.get("slug"))
     json_path = directory / f"{name}-{stamp}.json"
     json_path.write_text(json.dumps(payload, indent=2) + "\n")
     table = directory / "results.md"

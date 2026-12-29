@@ -11,6 +11,7 @@
 
 # Copy the IPM and view eval JSON files into results/results.md.
 # This does not score the models. The eval jobs already did that.
+# Archive copies go under ~/lss-results/<run.slug or a slug of run.name>.
 
 set -euo pipefail
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then

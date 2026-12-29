@@ -10,6 +10,7 @@
 #SBATCH --error=outputs/slurm/%x-%j.err
 
 # Append the Phase 3 eval JSON to results/results.md and copy the run off scratch.
+# Archive copies go under ~/lss-results/<run.slug or a slug of run.name>.
 
 set -euo pipefail
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then

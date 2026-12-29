@@ -29,7 +29,7 @@ from utils.checkpoint import git_commit, load_checkpoint, prepare_checkpoint_dir
 from utils.config import load_config
 from utils.metrics import binary_counts, distance_masks, format_iou, iou_from_counts
 from utils.visibility import frustum_mask, surround_mask
-from utils.results import write_results
+from utils.results import run_file_slug, write_results
 from utils.scene import scene_tags
 from utils.seed import set_seed
 from utils.synthetic import synthetic_batch
@@ -266,10 +266,13 @@ def main() -> None:
             continue
         print(f"{name} " + format_iou(cfg["classes"], scores).replace("\n", " ") + f" samples {book.samples}")
 
-    run_name = str((cfg.get("run") or {}).get("name") or kind)
+    run_cfg = cfg.get("run") or {}
+    run_name = str(run_cfg.get("name") or kind)
+    run_slug = run_file_slug(run_name, run_cfg.get("slug"), fallback=kind)
     payload = {
         "when": datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z").strip(),
         "run": run_name,
+        "slug": run_slug,
         "model": kind,
         "split": f"{cfg['data']['version']}/val",
         "checkpoint": str(checkpoint),

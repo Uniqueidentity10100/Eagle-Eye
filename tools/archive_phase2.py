@@ -1,4 +1,8 @@
-"""Copy one Phase 2 run off scratch onto a persistent directory.
+"""Copy one run off scratch onto a persistent directory.
+
+The destination folder is a filesystem-safe slug of run.slug, or of
+run.name when no slug is set. Simple names such as phase3-lss-resnet18
+stay unchanged.
 
 Checkpoints are copied only when they are at or under the size limit.
 A missing best.pt, or a file over the limit, is a warning. The config and
@@ -61,11 +65,18 @@ def archive_run(
 def _run_name(config_path: Path) -> str:
     import yaml
 
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from utils.results import run_file_slug
+
     data = yaml.safe_load(config_path.read_text())
-    name = (data.get("run") or {}).get("name") if isinstance(data, dict) else None
-    if not name:
+    run = (data.get("run") or {}) if isinstance(data, dict) else {}
+    name = run.get("name") if isinstance(run, dict) else None
+    slug = run.get("slug") if isinstance(run, dict) else None
+    if not name and not slug:
         raise SystemExit(f"{config_path} has no run.name")
-    return str(name)
+    return run_file_slug(None if name is None else str(name), None if slug is None else str(slug))
 
 
 def main() -> None:

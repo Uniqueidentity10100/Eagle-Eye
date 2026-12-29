@@ -6,6 +6,7 @@
 seed: 42
 run:
   name: phase3-lss-resnet18 rescored, cell-center labels
+  slug: phase3-lss-resnet18-rescored-cell
 data:
   root: /scratch/${USER}/nuscenes
   version: v1.0-trainval

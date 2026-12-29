@@ -11,6 +11,7 @@
 
 # Append the Phase 3 cell-center rescore row. Leaves the original
 # phase3-lss-resnet18 row and /scratch/$USER/lss-phase3/eval.json in place.
+# Archive copies go under ~/lss-results/<run.slug>, not the human-readable name.
 
 set -euo pipefail
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
