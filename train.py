@@ -34,6 +34,7 @@ if str(ROOT) not in sys.path:
 from data.dataset import build_dataloader
 from data.geometry import grid_size
 from models.lss import build_model
+from models.speedups import maybe_compile, speedup_flags
 from utils.bev_vis import prediction_panel
 from utils.checkpoint import git_commit, prepare_checkpoint_dir, restore_checkpoint, save_checkpoint
 from utils.config import load_config
@@ -261,6 +262,13 @@ def main() -> None:
     provenance_commit = str(record["git_commit"])
 
     model = build_model(cfg).to(device)
+    flags = speedup_flags(cfg)
+    if flags["channels_last"]:
+        model = model.to(memory_format=torch.channels_last)
+        if hasattr(model, "channels_last"):
+            model.channels_last = True
+    # compile stays off unless the config asks. The Phase 4 reference omits it.
+    model = maybe_compile(model, flags["compile"])
     kind = str(cfg.get("model", {}).get("kind", "lss"))
     # Phase 2 baselines and the Phase 3 six-camera run share the weighted loss,
     # bf16, warmup, and IoU logging. Phase 1 configs omit pos_weight_vehicle

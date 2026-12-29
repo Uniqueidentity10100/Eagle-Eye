@@ -99,6 +99,10 @@ class LiftSplatShoot(nn.Module):
         num_classes: int = 2,
         backbone: str = "tiny",
         pretrained: bool = False,
+        splat_method: str = "scatter_add",
+        cache_frustum_grid: bool = False,
+        fused_lift: bool = False,
+        channels_last: bool = False,
     ) -> None:
         super().__init__()
         centers = depth_bin_centers(d_bound)
@@ -111,10 +115,13 @@ class LiftSplatShoot(nn.Module):
         else:
             self.backbone = Encoder(backbone, backbone_channels, pretrained)
             feature_channels = backbone_channels
-        self.lift = Lift(feature_channels, context_channels, int(centers.numel()))
-        self.splat = Splat(x_bound, y_bound)
+        self.lift = Lift(feature_channels, context_channels, int(centers.numel()), fused=fused_lift)
+        self.splat = Splat(x_bound, y_bound, method=splat_method, cache_frustum_grid=cache_frustum_grid)
         self.head = BEVHead(context_channels, num_classes)
+        self.channels_last = bool(channels_last)
         self.register_buffer("depth_bins", centers)
+        if self.channels_last:
+            self.to(memory_format=torch.channels_last)
 
     def forward(
         self,
@@ -135,11 +142,16 @@ class LiftSplatShoot(nn.Module):
             raise ValueError(f"intrinsics must be {(batch, cameras, 3, 3)}, got {tuple(intrinsics.shape)}")
         if extrinsics.shape != (batch, cameras, 4, 4):
             raise ValueError(f"extrinsics must be {(batch, cameras, 4, 4)}, got {tuple(extrinsics.shape)}")
-        features = self.backbone(images.reshape(batch * cameras, channels, height, width))
+        flat = images.reshape(batch * cameras, channels, height, width)
+        if self.channels_last:
+            flat = flat.contiguous(memory_format=torch.channels_last)
+        features = self.backbone(flat)
         lifted = self.lift(features)
         _, context, bins, feat_h, feat_w = lifted.shape
         lifted = lifted.view(batch, cameras, context, bins, feat_h, feat_w)
         bev = self.splat(lifted, intrinsics, extrinsics, self.depth_bins, (height, width))
+        if self.channels_last:
+            bev = bev.contiguous(memory_format=torch.channels_last)
         return self.head(bev)
 
 
@@ -162,4 +174,8 @@ def build_model(cfg: dict):
         num_classes=len(cfg["classes"]),
         backbone=str(model_cfg.get("backbone", "tiny")),
         pretrained=bool(model_cfg.get("pretrained", False)),
+        splat_method=str(model_cfg.get("splat", "scatter_add")),
+        cache_frustum_grid=bool(model_cfg.get("cache_frustum_grid", False)),
+        fused_lift=bool(model_cfg.get("fused_lift", False)),
+        channels_last=bool(model_cfg.get("channels_last", False)),
     )
