@@ -117,9 +117,15 @@ def test_phase4_defaults_keep_reference_math_and_raise_loader_cpus():
     assert "gpu-short" in profile
     assert "use_lss_python.sh" in profile
     assert "profile_train_step.py" in profile
+    assert "--mem=64G" in profile
+    assert "--time=02:00:00" in profile
+    assert "--speedups" in profile
     tool = (ROOT / "tools" / "profile_train_step.py").read_text()
     assert "prepare_checkpoint_dir" not in tool
     assert "save_checkpoint" not in tool
+    assert '("channels_last", {"channels_last": True})' in tool
+    assert '("compile", {"compile": True})' in tool
+    assert "speedup {name} failed" in tool
     findings = inspect_static_offenders()
     joined = "\n".join(findings)
     assert "utils/visibility.py" in joined

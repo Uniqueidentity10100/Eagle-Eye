@@ -482,6 +482,8 @@ def benchmark_speedups(cfg, batch, device, amp, amp_dtype, warmup: int, steps: i
     for name, updates in candidates:
         trial_cfg = clone_cfg(cfg, **updates)
         set_seed(int(cfg["seed"]))
+        model = None
+        optimizer = None
         try:
             model = build_model(trial_cfg).to(device)
             eager = model
@@ -500,28 +502,28 @@ def benchmark_speedups(cfg, batch, device, amp, amp_dtype, warmup: int, steps: i
                         _model, trial_images = apply_channels_last(model, images)
                     logits = model(trial_images, intrinsics, extrinsics).float()
             max_abs, mean_abs = output_agreement(baseline, logits)
+            # Time a few eager forwards, data excluded.
+            model.train()
+            optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg["train"]["lr"]))
+            scaler = make_scaler(False)
+            criterion = BEVLoss().to(device)
+            for _ in range(max(1, warmup)):
+                full_step(model, optimizer, scaler, criterion, 1.0, batch, device, amp, amp_dtype)
+            sync(device)
+            started = time.perf_counter()
+            for _ in range(max(1, steps)):
+                full_step(model, optimizer, scaler, criterion, 1.0, batch, device, amp, amp_dtype)
+            step_ms = elapsed_ms(device, started) / max(1, steps)
+            print(
+                f"speedup {name} max_abs {max_abs:.6g} mean_abs {mean_abs:.6g} "
+                f"step_ms {step_ms:.3f} agree {max_abs < 5e-3}"
+            )
         except Exception as exc:
             print(f"speedup {name} failed: {type(exc).__name__}: {exc}")
-            continue
-        # Time a few eager forwards, data excluded.
-        model.train()
-        optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg["train"]["lr"]))
-        scaler = make_scaler(False)
-        criterion = BEVLoss().to(device)
-        for _ in range(max(1, warmup)):
-            full_step(model, optimizer, scaler, criterion, 1.0, batch, device, amp, amp_dtype)
-        sync(device)
-        started = time.perf_counter()
-        for _ in range(max(1, steps)):
-            full_step(model, optimizer, scaler, criterion, 1.0, batch, device, amp, amp_dtype)
-        step_ms = elapsed_ms(device, started) / max(1, steps)
-        print(
-            f"speedup {name} max_abs {max_abs:.6g} mean_abs {mean_abs:.6g} "
-            f"step_ms {step_ms:.3f} agree {max_abs < 5e-3}"
-        )
-        del model, optimizer
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
+        finally:
+            del model, optimizer
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
 
 def copy_baseline_weights(target: torch.nn.Module, source: torch.nn.Module) -> None:

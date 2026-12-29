@@ -4,8 +4,8 @@
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:h200:1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=32G
-#SBATCH --time=01:00:00
+#SBATCH --mem=64G
+#SBATCH --time=02:00:00
 #SBATCH --job-name=lss-profile-step
 #SBATCH --output=outputs/slurm/%x-%j.out
 #SBATCH --error=outputs/slurm/%x-%j.err
@@ -13,7 +13,10 @@
 # Time one six-camera training step on gpu-short. Does not train a run and
 # does not write checkpoints. Batches are preloaded so the clock excludes
 # the DataLoader. Uses configs/phase4_lss.yaml when the cell-center cache
-# is complete, otherwise configs/phase3_lss.yaml.
+# is complete, otherwise configs/phase3_lss.yaml. Host memory matches
+# training (64G) because this job opens trainval nuScenes and preloads
+# 4 batches of 16. gpu-short allows 2 h; torch.compile can take several
+# minutes on the first candidate.
 
 set -euo pipefail
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
