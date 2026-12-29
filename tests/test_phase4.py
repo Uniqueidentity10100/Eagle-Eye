@@ -169,6 +169,7 @@ def test_phase4_scripts_and_encoder_checks():
     assert "configs/phase4_lss.yaml" in cache
     assert "phase2_front.yaml" not in cache
     assert "--array=0-15%8" in cache
+    assert "--mem=24G" in cache
     subprocess = __import__("subprocess")
     subprocess.check_call(["bash", "-n", "scripts/run_phase4_full.sh"], cwd=ROOT)
     subprocess.check_call(["bash", "-n", "scripts/cache_phase4.sbatch"], cwd=ROOT)
