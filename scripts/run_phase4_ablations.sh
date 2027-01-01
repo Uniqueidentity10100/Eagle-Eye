@@ -27,7 +27,7 @@ DRY_RUN=0
 SELECTED=()
 
 usage() {
-  echo "Usage: bash scripts/run_phase4_ablations.sh [--dry-run] [--chunks N] [all|seed43|seed44|a1|a2|b|c|d ...]" >&2
+  echo "Usage: bash scripts/run_phase4_ablations.sh [--dry-run] [--chunks N] [all|seed43|seed44|a1|a2|b|c|d|e|f ...]" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -39,8 +39,8 @@ while [[ $# -gt 0 ]]; do
       ;;
     --chunks=*) CHUNKS="${1#*=}" ;;
     -h|--help) usage; exit 0 ;;
-    all) SELECTED+=(seed43 seed44 a1 a2 b c d) ;;
-    seed43|seed44|a1|a2|b|c|d) SELECTED+=("$1") ;;
+    all) SELECTED+=(seed43 seed44 a1 a2 b c d e f) ;;
+    seed43|seed44|a1|a2|b|c|d|e|f) SELECTED+=("$1") ;;
     *)
       echo "Unknown run '$1'." >&2
       usage
@@ -91,6 +91,8 @@ run_config() {
     b) echo "configs/phase4_depth_4_45.yaml" ;;
     c) echo "configs/phase4_depth_1_60.yaml" ;;
     d) echo "configs/phase4_image_128x352.yaml" ;;
+    e) echo "configs/phase4_efficientnet_deep_depth_1_60.yaml" ;;
+    f) echo "configs/phase4_efficientnet_deep_paper.yaml" ;;
   esac
 }
 
@@ -103,6 +105,8 @@ run_dir() {
     b) echo "${LSS_RUNS_ROOT}/lss-phase4-depth-4-45" ;;
     c) echo "${LSS_RUNS_ROOT}/lss-phase4-depth-1-60" ;;
     d) echo "${LSS_RUNS_ROOT}/lss-phase4-image-128x352" ;;
+    e) echo "${LSS_RUNS_ROOT}/lss-phase4-efficientnet-b0-deep-depth-1-60" ;;
+    f) echo "${LSS_RUNS_ROOT}/lss-phase4-efficientnet-b0-deep-paper" ;;
   esac
 }
 
@@ -115,6 +119,8 @@ run_job() {
     b) echo "lss-phase4-d445" ;;
     c) echo "lss-phase4-d160" ;;
     d) echo "lss-phase4-128x352" ;;
+    e) echo "lss-phase4-effd60" ;;
+    f) echo "lss-phase4-effpaper" ;;
   esac
 }
 

@@ -198,13 +198,44 @@ Deep-encoder ablations, one change each versus the reference, seed 42:
 - a2 `configs/phase4_efficientnet_deep.yaml`: full EfficientNet-B0 through `features[8]`. Paper concat: upsample `features[8]` (1280 ch, stride 32) and concatenate with `features[5]` (112 ch, last stride-16 map). That concat is still stride 16, so the neck then upsamples and concatenates with `features[3]` (40 ch, stride 8), then projects to 64.
 Backbone BatchNorm on the new stages is frozen the same way as the truncated encoder: `_freeze_batchnorm` walks every BatchNorm, sets eval, and turns off affine grads. The neck and the BEV decoder use GroupNorm. ImageNet files stay `resnet18-f37072fd.pth` and `efficientnet_b0_rwightman-7f5810bc.pth`. Local parameter counts, pretrained=False, built models: a1 LSS 13,478,510 (encoder 13,397,376: stem 9,536, layer1 147,968, layer2 525,568, layer3 2,099,712, layer4 8,393,728, fuse16 1,769,984, fuse8 442,624, proj 8,256). a2 LSS 5,579,722 (encoder 5,498,588: features 4,007,548 plus fuse16 1,403,360 and fuse8 87,680). fp32 parameter storage estimate: a1 53,914,040 bytes, a2 22,318,888 bytes. That estimate is weights only, not peak training memory. This machine has no H200, so a1 and a2 memory is not measured here.
 
-Seed noise is not measured yet. After seeds 43 and 44 finish:
+Seeds 43 and 44, a2, and depth 1-60 m finished on Explorer at `8412303719f4`. Rows are in `results/results.md`.
 
-```bash
-"${CONDA_PREFIX_LSS:-/scratch/$USER/envs/lss}/bin/python" tools/summarize_phase4_seeds.py
+| run | vehicle@0.5 | drivable@0.5 | vehicle_visible | drivable_visible | vehicle_best | drivable_best | veh 0-20 | veh 20-35 | veh 35-50 | veh day | veh night | veh rain | drv day | drv night | drv rain |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| phase4-lss-resnet18 seed43 | 0.2637 | 0.5185 | 0.2713 | 0.5744 | 0.2691@0.60 | 0.5460@0.30 | 0.4093 | 0.2558 | 0.1418 | 0.2653 | 0.2173 | 0.2594 | 0.5196 | 0.4986 | 0.5093 |
+| phase4-lss-resnet18 seed44 | 0.2652 | 0.5193 | 0.2728 | 0.5749 | 0.2725@0.60 | 0.5429@0.30 | 0.4027 | 0.2583 | 0.1465 | 0.2668 | 0.2203 | 0.2623 | 0.5203 | 0.5020 | 0.5122 |
+| phase4-lss-efficientnet-b0-deep | 0.3185 | 0.6427 | 0.3283 | 0.7082 | 0.3352@0.70 | 0.6506@0.35 | 0.5306 | 0.3126 | 0.1745 | 0.3190 | 0.3026 | 0.3153 | 0.6468 | 0.5705 | 0.6014 |
+| phase4-lss-depth-1-60 | 0.2665 | 0.5575 | 0.2743 | 0.6022 | 0.2738@0.60 | 0.5812@0.30 | 0.4081 | 0.2596 | 0.1534 | 0.2678 | 0.2281 | 0.2609 | 0.5590 | 0.5303 | 0.5544 |
+
+Phase 4 seed summary over seeds 42, 43, and 44
 ```
+metric                     mean        std      2*std
+vehicle@0.5              0.2651     0.0014     0.0027
+drivable@0.5             0.5202     0.0023     0.0046
+vehicle_visible          0.2728     0.0015     0.0029
+drivable_visible         0.5758     0.0021     0.0041
+vehicle_best             0.2717     0.0023     0.0046
+drivable_best            0.5445     0.0016     0.0031
+vehicle_0_20             0.4083     0.0051     0.0103
+vehicle_20_35            0.2575     0.0015     0.0030
+vehicle_35_50            0.1437     0.0025     0.0050
+vehicle_day              0.2668     0.0015     0.0029
+vehicle_night            0.2183     0.0017     0.0034
+vehicle_rain             0.2598     0.0023     0.0047
+drivable_day             0.5213     0.0024     0.0048
+drivable_night           0.5002     0.0017     0.0034
+drivable_rain            0.5133     0.0046     0.0093
+```
+An ablation counts as real only if its vehicle and/or drivable IoU differs from the 3-seed mean by more than 2 times the seed standard deviation.
+vehicle IoU is real if |ablation - 0.2651| > 0.0027
+drivable IoU is real if |ablation - 0.5202| > 0.0046
 
-That tool prints the mean and sample standard deviation over seeds 42, 43, and 44. An ablation counts as real only if its vehicle and/or drivable IoU differs from the 3-seed mean by more than 2 times the seed standard deviation. Do not fill in seed 43 or 44 numbers before those runs finish.
+Conclusions:
+- The truncated encoder (cut after layer2, 0.77 M params total) was the main cause of the gap to the paper. The full EfficientNet-B0 trunk plus neck (5.58 M) gives vehicle 0.3185 and drivable 0.6427. The paper's reported scores are 32.07 and 72.94. Versus the 3-seed mean 0.2651 / 0.5202, the gains are +0.053 / +0.123, about 40x the seed noise. The largest relative gain is night vehicle IoU, 0.2183 to 0.3026 (0.218 -> 0.303).
+- Extending depth to 60 m improves drivable (0.5575 vs mean 0.5202, +0.037, real) and far vehicles (35-50 m 0.1534 vs mean 0.1437, about +0.010), and does not move overall vehicle IoU (0.2665 vs 0.2651, +0.001, noise).
+- Remaining differences versus the paper: images 224×480 here versus 128×352; depth 1-45 m here versus 4-45 m; label filters. This repo keeps `vehicle.car`, `vehicle.truck`, `vehicle.bus` (rigid and bendy), `vehicle.trailer`, and `vehicle.construction`, drops bikes and emergency vehicles, and keeps a box only when `labels.min_visibility` is at least 2 (nuScenes level 1, 0-40% visible, is dropped). See `data/targets.py` and `docs/phase2.md`.
+
+The second wave (a1 deep ResNet-18, b depth 4-45 m, d 128×352) is running on Explorer and writing to `~/lss-runs`. Do not invent scores for those runs. Two gpu submit slots were free, so run e can launch now.
 
 ## Phase 2 trainval results (commit 45c959ab1e7a, seed 42, v1.0-trainval/val, 6019 samples)
 Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM) and 2 h 10 min (view), about 0.2 s/step. Final train-batch visible vehicle IoU for IPM was 0.249 vs 0.288 on val (no overfitting gap). Full table: `results/results.md`.
@@ -253,14 +284,14 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - `sbatch scripts/profile_loader.sbatch`: times the six-camera loader on gpu-short.
 - `sbatch scripts/profile_train_step.sbatch`: times one training step on gpu-short, data loading excluded.
 - `sbatch scripts/throughput_phase4.sbatch`: times about 300 real Phase 4 steps before `9c45dbc` and after the cheap-metrics change. Throwaway dirs only.
-- `bash scripts/run_phase4_ablations.sh all`: queues seed 43, seed 44, and ablations a1, a2, b, c, d as independent chains. Default 2 chunks (`CHUNKS` or `--chunks`). Skips a run if gpu jobs + CHUNKS would exceed 8, or gpu-short jobs + 1 eval would exceed 8. Prints submitted and skipped runs and the resubmit command.
+- `bash scripts/run_phase4_ablations.sh all`: queues seed 43, seed 44, and ablations a1, a2, b, c, d, e, f as independent chains. Default 2 chunks (`CHUNKS` or `--chunks`). Skips a run if gpu jobs + CHUNKS would exceed 8, or gpu-short jobs + 1 eval would exceed 8. Prints submitted and skipped runs and the resubmit command.
+- Run e, `configs/phase4_efficientnet_deep_depth_1_60.yaml`: `efficientnet_b0_deep` and depth 1-60 m together. Run f, `configs/phase4_efficientnet_deep_paper.yaml`: `efficientnet_b0_deep`, 128×352, and depth 4-45 m together, the paper comparison.
 - `sbatch scripts/check_phase4_ablation_memory.sbatch`: batch-16 peak memory and a short steady step for the reference and ablations a1, a2, b, c, d. Does not train.
 - `sbatch scripts/check_phase4_deep_memory.sbatch`: the same gpu-short memory check for a1 and a2 only. Does not train.
 
 ## Next steps (where we are now)
-1. Phase 4 reference is recorded above. Compare later ablations with that run, not with Phase 3 0.265. The reference encoder stays the truncated stride-8 ResNet-18.
-2. Measure a1 and a2 memory with `sbatch scripts/check_phase4_deep_memory.sbatch` before quoting a new rate. Do not invent H200 numbers for those two runs.
-3. Scratch currently rejects new run directories. Cancel any held seed or ablation chain, then relaunch with `LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh seed43 seed44 a2 c`. After seeds 43 and 44 finish, run `tools/summarize_phase4_seeds.py`. Plan: `docs/phase4.md`.
+1. Seeds 43 and 44, a2, and depth 1-60 m are recorded above. a1, b, and d are still running. Do not invent those scores.
+2. Launch e now: `LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh e`. With CHUNKS=2, one chain uses 2 gpu submit slots. Launch f when two more gpu submit slots are free, or launch e and f together if four slots are free: `LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh e f`. Plan: `docs/phase4.md`.
 
 ## Interview log (bugs worth explaining)
 - BN with batch size 2 broke eval (0.277 -> 0.002 IoU). Fix: frozen backbone BN + GroupNorm decoder.
@@ -271,6 +302,7 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - Job ran the wrong Python, inherited from the launch shell. Fix: absolute interpreter path, PYTHONNOUSERSITE, fail-fast sys.prefix check.
 - Spare walltime chunks blocked eval for hours. Fix: the finishing chunk cancels spares and releases eval.
 - Phase 2: SIGTERM handler saved mid-iteration -> off-by-one checkpoint; fixed with flag + end-of-iteration save. Phase 3: the cluster cancelled the job three times. First: the batch shell died before Python saved (180 steps lost), and the resume crashed because torch.load(map_location=cuda) moved the RNG state to the GPU. Fixes: resume only from last.pt, RNG restored as CPU uint8, batch script forwards SIGTERM and waits for the save. The next two cancellations each saved the exact step in under a second; the run finished across three chunks with zero lost work.
+- The reference encoder stops after layer2. ResNet-18 body 683,072 plus projection 8,256 is encoder 691,328; the LSS total is 772,462, about 0.77 M. Full ResNet-18 is 11,689,512. The full EfficientNet-B0 trunk plus neck is 5,579,722 params and scored vehicle 0.3185 / drivable 0.6427, which closed most of the measured gap to the paper's reported 32.07 / 72.94. Notes: `docs/interview_log.md`.
 
 ## Harmless leftovers
 - Dummy `fy = fx` in `default_intrinsics` is only for a CPU smoke test with no calibration. Training and eval pass the real intrinsic.

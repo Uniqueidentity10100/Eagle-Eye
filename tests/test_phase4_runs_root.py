@@ -23,6 +23,8 @@ PHASE4_CONFIGS = (
     "configs/phase4_depth_4_45.yaml",
     "configs/phase4_depth_1_60.yaml",
     "configs/phase4_image_128x352.yaml",
+    "configs/phase4_efficientnet_deep_depth_1_60.yaml",
+    "configs/phase4_efficientnet_deep_paper.yaml",
 )
 
 

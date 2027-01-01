@@ -49,7 +49,9 @@ for run_dir in \
   "${LSS_RUNS_ROOT}/lss-phase4-efficientnet-b0-deep/wandb" \
   "${LSS_RUNS_ROOT}/lss-phase4-depth-4-45/wandb" \
   "${LSS_RUNS_ROOT}/lss-phase4-depth-1-60/wandb" \
-  "${LSS_RUNS_ROOT}/lss-phase4-image-128x352/wandb"; do
+  "${LSS_RUNS_ROOT}/lss-phase4-image-128x352/wandb" \
+  "${LSS_RUNS_ROOT}/lss-phase4-efficientnet-b0-deep-depth-1-60/wandb" \
+  "${LSS_RUNS_ROOT}/lss-phase4-efficientnet-b0-deep-paper/wandb"; do
   if [[ -d "${run_dir}" ]]; then
     dirs+=("${run_dir}")
   fi

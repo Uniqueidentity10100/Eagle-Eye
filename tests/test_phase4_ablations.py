@@ -25,6 +25,8 @@ RUNS = {
     "b": ROOT / "configs" / "phase4_depth_4_45.yaml",
     "c": ROOT / "configs" / "phase4_depth_1_60.yaml",
     "d": ROOT / "configs" / "phase4_image_128x352.yaml",
+    "e": ROOT / "configs" / "phase4_efficientnet_deep_depth_1_60.yaml",
+    "f": ROOT / "configs" / "phase4_efficientnet_deep_paper.yaml",
 }
 
 
@@ -64,6 +66,8 @@ def test_seed_and_ablation_configs_are_isolated_and_change_one_thing():
         "b": {"bev.d_bound"},
         "c": {"bev.d_bound"},
         "d": {"data.image_size"},
+        "e": {"model.backbone", "bev.d_bound"},
+        "f": {"model.backbone", "data.image_size", "bev.d_bound"},
     }
     for key, path in RUNS.items():
         cfg = load_config(path)
@@ -106,6 +110,22 @@ def test_seed_and_ablation_configs_are_isolated_and_change_one_thing():
             assert int(depth_bin_centers(cfg["bev"]["d_bound"]).numel()) == 59
         if key == "d":
             assert cfg["data"]["image_size"] == [128, 352]
+        if key == "e":
+            assert cfg["model"]["backbone"] == "efficientnet_b0_deep"
+            assert cfg["bev"]["d_bound"] == [1.0, 60.0, 1.0]
+            assert cfg["data"]["image_size"] == [224, 480]
+            assert cfg["seed"] == 42
+            assert cfg["run"]["name"] == "phase4-lss-efficientnet-b0-deep-depth-1-60"
+            assert cfg["train"]["checkpoint_dir"].endswith("/lss-phase4-efficientnet-b0-deep-depth-1-60")
+            assert cfg["train"]["save_epochs"] is False
+        if key == "f":
+            assert cfg["model"]["backbone"] == "efficientnet_b0_deep"
+            assert cfg["data"]["image_size"] == [128, 352]
+            assert cfg["bev"]["d_bound"] == [4.0, 45.0, 1.0]
+            assert cfg["seed"] == 42
+            assert cfg["run"]["name"] == "phase4-lss-efficientnet-b0-deep-paper"
+            assert cfg["train"]["checkpoint_dir"].endswith("/lss-phase4-efficientnet-b0-deep-paper")
+            assert cfg["train"]["save_epochs"] is False
     assert int(depth_bin_centers(REF["bev"]["d_bound"]).numel()) == 44
 
 
@@ -174,9 +194,20 @@ def test_ablation_launcher_parses_a_subset_and_prints_job_ids_without_submitting
         text=True,
     )
     all_text = all_runs.stdout
-    for name in ("seed43", "seed44", "a1", "a2", "b", "c", "d"):
+    for name in ("seed43", "seed44", "a1", "a2", "b", "c", "d", "e", "f"):
         assert f"run {name}" in all_text
         assert f"DRY-{name}-chunk-1" in all_text
+    ef = subprocess.run(
+        ["bash", "scripts/run_phase4_ablations.sh", "--dry-run", "e", "f"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "run e" in ef.stdout
+    assert "run f" in ef.stdout
+    assert "lss-phase4-efficientnet-b0-deep-depth-1-60" in ef.stdout
+    assert "lss-phase4-efficientnet-b0-deep-paper" in ef.stdout
     assert "run a\n" not in all_text
     cancelled = subprocess.run(
         ["bash", "scripts/run_phase4_ablations.sh", "--dry-run", "a"],

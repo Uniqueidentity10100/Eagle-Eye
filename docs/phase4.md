@@ -79,9 +79,35 @@ drivable gap.
 "${CONDA_PREFIX_LSS:-/scratch/$USER/envs/lss}/bin/python" tools/summarize_phase4_seeds.py
 ```
 
+   Seeds 43 and 44 finished at `8412303719f4`: vehicle 0.2637 / 0.2652,
+   drivable 0.5185 / 0.5193. The 3-seed mean is vehicle 0.2651 (std
+   0.0014, 2*std 0.0027) and drivable 0.5202 (std 0.0023, 2*std 0.0046).
    An ablation counts as real only if its vehicle and/or drivable IoU
-   differs from the 3-seed mean by more than 2 times the seed standard
-   deviation. Do not invent seed 43 or 44 scores before those runs finish.
+   differs from that mean by more than 2 times the seed standard
+   deviation. Full seed summary:
+
+```
+Phase 4 seed summary over seeds 42, 43, and 44
+metric                     mean        std      2*std
+vehicle@0.5              0.2651     0.0014     0.0027
+drivable@0.5             0.5202     0.0023     0.0046
+vehicle_visible          0.2728     0.0015     0.0029
+drivable_visible         0.5758     0.0021     0.0041
+vehicle_best             0.2717     0.0023     0.0046
+drivable_best            0.5445     0.0016     0.0031
+vehicle_0_20             0.4083     0.0051     0.0103
+vehicle_20_35            0.2575     0.0015     0.0030
+vehicle_35_50            0.1437     0.0025     0.0050
+vehicle_day              0.2668     0.0015     0.0029
+vehicle_night            0.2183     0.0017     0.0034
+vehicle_rain             0.2598     0.0023     0.0047
+drivable_day             0.5213     0.0024     0.0048
+drivable_night           0.5002     0.0017     0.0034
+drivable_rain            0.5133     0.0046     0.0093
+An ablation counts as real only if its vehicle and/or drivable IoU differs from the 3-seed mean by more than 2 times the seed standard deviation.
+vehicle IoU is real if |ablation - 0.2651| > 0.0027
+drivable IoU is real if |ablation - 0.5202| > 0.0046
+```
 3. Deep encoders, one change each versus the reference. Ablation a, the
    truncated EfficientNet-B0 in `configs/phase4_efficientnet.yaml`, was
    cancelled: a truncated B0 versus a truncated ResNet-18 does not test
@@ -116,6 +142,26 @@ drivable gap.
    reused. No image-sized tensor is stored in that cache.
 7. Cameras last. Dropping cameras measures dependence. It does not close
    the gap to a six-camera paper score.
+8. Combined runs, after the seed summary. a2 scored vehicle 0.3185 and
+   drivable 0.6427. Depth 1-60 m scored 0.2665 and 0.5575. a1, b, and d
+   are still running; do not invent those scores.
+   - e, `configs/phase4_efficientnet_deep_depth_1_60.yaml`:
+     `efficientnet_b0_deep` and depth 1-60 m together. Image size stays
+     224×480. Checkpoint dir
+     `lss-phase4-efficientnet-b0-deep-depth-1-60` under `LSS_RUNS_ROOT`.
+   - f, `configs/phase4_efficientnet_deep_paper.yaml`: the paper
+     comparison. It changes backbone, image size, and depth together on
+     purpose: `efficientnet_b0_deep`, 128×352, depth 4-45 m. Checkpoint
+     dir `lss-phase4-efficientnet-b0-deep-paper` under `LSS_RUNS_ROOT`.
+     Label filters stay this repo's: categories car, truck, bus, trailer,
+     construction, and `min_visibility` 2 (`data/targets.py`).
+
+The truncated encoder was the main cause of the gap to the paper. a2
+gains +0.053 vehicle and +0.123 drivable versus the 3-seed mean. The
+paper's reported scores are 32.07 and 72.94. Depth 60 m gains +0.037
+drivable and about +0.010 far-vehicle IoU, and +0.001 overall vehicle
+IoU, which is noise. Remaining paper differences: 224×480 versus
+128×352, depth 1-45 versus 4-45, and the label filters above.
 
 H200 memory check, measured by the user, batch 16: peak allocated
 reference 8.1 GB, a 12.1 GB, b 7.7 GB, c 10.1 GB, d 3.4 GB. GPU s/step
@@ -149,7 +195,16 @@ point new runs at home:
 
 ```bash
 bash scripts/run_phase4_ablations.sh all
-LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh seed43 seed44 a2 c
+LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh e
+```
+
+a1, b, and d are already running and writing to `~/lss-runs`. Two gpu
+submit slots were free, and e uses 2 slots at CHUNKS=2. Launch f when
+two more gpu submit slots are free, or launch both if four slots are
+free:
+
+```bash
+LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh e f
 ```
 
 Default is 2 chunks per chain. A Phase 4 run is about 2.4 h, so two 8 h

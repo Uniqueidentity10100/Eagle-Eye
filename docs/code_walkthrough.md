@@ -202,9 +202,12 @@ a1 13,478,510, a2 5,579,722.
 
 The 128×352 run reuses the cell-center BEV cache.
 `scripts/run_phase4_ablations.sh` queues seed43, seed44, a1, a2, b, c,
-and d as independent 2-chunk chains, and skips a run that would exceed
-the gpu or gpu-short submit cap. Memory and s/step for a1 and a2 are
-measured by `sbatch scripts/check_phase4_deep_memory.sbatch`.
+d, e, and f as independent 2-chunk chains, and skips a run that would
+exceed the gpu or gpu-short submit cap. e combines `efficientnet_b0_deep`
+with depth 1-60 m. f is the paper comparison: `efficientnet_b0_deep`,
+128×352, and depth 4-45 m, changed together on purpose. Memory and
+s/step for a1 and a2 are measured by
+`sbatch scripts/check_phase4_deep_memory.sbatch`.
 
 H200 memory check, measured by the user: peak allocated reference
 8.1 GB, a 12.1 GB, b 7.7 GB, c 10.1 GB, d 3.4 GB. GPU s/step 0.046 /
