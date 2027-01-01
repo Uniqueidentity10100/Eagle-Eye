@@ -147,6 +147,33 @@ move.
 The mini check is 81 samples on CPU. The trainval GPU numbers above are
 the 6019-sample H200 measurement.
 
+## Phase 4 reference score
+
+The Phase 4 reference finished on Explorer at `b49a1dc`. Val vehicle IoU
+is 0.2664 and drivable IoU is 0.5228. Visible scores are 0.2742 and
+0.5782. Drivable by distance is 0.7650 / 0.6102 / 0.4271 at 0-20 / 20-35 /
+35-50 m. Against the Phase 3 checkpoint rescored on the same cell-center
+labels (0.2631 / 0.5208), that is +0.003 vehicle and +0.002 drivable,
+inside single-seed noise. The label and fp32 changes were correctness
+fixes. Training fell from about 1.1 s/step to about 0.24 s/step, about
+4.5x, after per-step logging left the training loop. Quote 4.5x, not the
+throughput job's 17x, because that job's "before" is not the real Phase 3
+run.
+
+Seed 43 and seed 44 configs match the reference except seed, run name,
+and checkpoint dir. After those rows exist,
+`tools/summarize_phase4_seeds.py` prints the 3-seed mean and sample
+standard deviation. An ablation counts as real only if vehicle and/or
+drivable IoU differs from that mean by more than 2 times the seed
+standard deviation.
+
+Ablations change one field each: EfficientNet-B0, depth 4-45 m (41 bins),
+depth 1-60 m (59 bins), or image 128×352. EfficientNet-B0 is already in
+`models/encoder.py` and reads the cached TORCH_HOME weights. The 128×352
+run reuses the cell-center BEV cache. `scripts/run_phase4_ablations.sh`
+queues any subset as independent chains. Memory and s/step for those
+configs are measured by `sbatch scripts/check_phase4_ablation_memory.sbatch`.
+
 ## Phase 4 convention
 
 Phase 4 keeps one rule for labels and for the splat. Cell `i` covers

@@ -105,6 +105,8 @@ def test_results_merge_keeps_notes_after_the_table_and_appends_inside_it(tmp_pat
     repo_table = (ROOT / "results" / "results.md").read_text()
     assert "| 2026-12-25 10:39:48 | phase3-lss-resnet18 | lss | v1.0-trainval/val | 0.2650 | 0.5258 |" in repo_table
     assert "| 2026-12-29 04:42:07 | phase3-lss-resnet18 rescored, cell-center labels |" in repo_table
+    assert "| 2026-12-29 10:40:24 | phase4-lss-resnet18 | lss | v1.0-trainval/val | 0.2664 | 0.5228 |" in repo_table
+    assert "Phase 4 reference drivable by distance: 0.7650 / 0.6102 / 0.4271" in repo_table
     assert "phase2-ipm-resnet18" in repo_table
     assert "phase2-view-resnet18" in repo_table
     assert "steps 0-4000 ran on 11aa216, steps 4000-35180 on a8b0fbe" in repo_table

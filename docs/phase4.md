@@ -6,6 +6,18 @@ Phase 4, so the first run is a reference run: the Phase 3 setup retrained
 on cell-center labels with fp32 geometry. Every later ablation is compared
 with that reference, not with 0.2650.
 
+The reference finished on Explorer at `b49a1dc`: vehicle 0.2664, drivable
+0.5228, visible 0.2742 / 0.5782. Drivable by distance: 0.7650 / 0.6102 /
+0.4271 (0-20 / 20-35 / 35-50 m). vs Phase 3 rescored on the same labels
+(0.2631 / 0.5208), the reference is +0.003 vehicle / +0.002 drivable,
+within single-seed noise, so the label and fp32 fixes were correctness
+fixes, not accuracy changes. Speed: Phase 3 trained at ~1.1 s/step
+(~10.7 h); Phase 4 at ~0.24 s/step (~2.4 h), ~4.5x, by moving per-step
+logging (CPU visibility mask, GPU-CPU syncs) off the training loop; the
+model math is unchanged. The throughput job measured 3.37 -> 0.196 s/step
+(17x), but its "before" doesn't match the real Phase 3 run, so quote ~4.5x
+as the real-world number.
+
 Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, fixed from Phase 4.
 
 At 1.1 s/step, 35,180 steps is 38,698 s, about 10.75 h, and needs five
@@ -43,28 +55,44 @@ drivable gap.
 
 ## Order
 
-1. Reference. `configs/phase4_lss.yaml`. ResNet-18, 224×480, depth 1–45 m,
-   six cameras, cell-center labels, fp32 geometry. About 10.75 h, five
-   8-hour slots. Cache first if the cell-center manifest is incomplete:
-   16 shards, about 4 h wall if 8 run at a time, plus finalize.
-2. After the cache exists, rescore the Phase 3 checkpoint on the new
-   labels with `bash scripts/run_phase3_rescore.sh`. One gpu-short eval,
-   2 h cap, then a CPU collect. This is not a training run. The row name
-   is `phase3-lss-resnet18 rescored, cell-center labels`.
-3. EfficientNet-B0, everything else equal to the reference. About 10.75 h
-   at the Phase 3 step time, or longer if a debug step is slower. Five
-   8-hour slots. The paper uses this backbone. This is the first
-   architecture change against both the vehicle gap and the drivable gap.
-4. Depth 4–45 m, the paper range, on the reference backbone. About 10.75 h.
-   41 bins instead of 44. This removes the 1–4 m bins. It does not add
-   coverage past 45 m.
-5. Resolution. A 128×352 run tests the paper size. About 10.75 h at the
-   Phase 3 rate; decode should be cheaper, so measure the step. A larger
-   image is worth a run only if the loader profile shows the step is not
-   already waiting on decode.
-6. Cameras last. Dropping cameras measures dependence. It does not close
-   the gap to a six-camera paper score. A front-only run should be shorter
-   than 10.75 h.
+1. Reference. `configs/phase4_lss.yaml`. Done. Seed 42, ResNet-18,
+   224×480, depth 1–45 m (44 bins of 1 m), six cameras, cell-center
+   labels, fp32 geometry.
+2. Seed noise. `configs/phase4_lss_seed43.yaml` and
+   `configs/phase4_lss_seed44.yaml`. Everything else matches the
+   reference, including labels, fp32 geometry, batch 16, 8 workers, and
+   `log_every` 50. Checkpoint dirs are `lss-phase4-seed43` and
+   `lss-phase4-seed44`. Rows are `phase4-lss-resnet18 seed43` and
+   `phase4-lss-resnet18 seed44`. After they finish:
+
+```bash
+"${CONDA_PREFIX_LSS:-/scratch/$USER/envs/lss}/bin/python" tools/summarize_phase4_seeds.py
+```
+
+   An ablation counts as real only if its vehicle and/or drivable IoU
+   differs from the 3-seed mean by more than 2 times the seed standard
+   deviation. Do not invent seed 43 or 44 scores before those runs finish.
+3. EfficientNet-B0, `configs/phase4_efficientnet.yaml`. The encoder
+   already builds `efficientnet_b0`. Pretrained weights are
+   `$TORCH_HOME/hub/checkpoints/efficientnet_b0_rwightman-7f5810bc.pth`.
+4. Depth 4–45 m, `configs/phase4_depth_4_45.yaml`. 41 bins of 1 m.
+5. Depth 1–60 m, `configs/phase4_depth_1_60.yaml`. 59 bins of 1 m. The
+   grid edge is 50 m and the corners are about 70 m.
+6. Image 128×352, `configs/phase4_image_128x352.yaml`. The dataset
+   resizes to `data.image_size`, and the frustum uses that batch height
+   and width. Labels are BEV maps, so the existing cell-center cache is
+   reused. No image-sized tensor is stored in that cache.
+7. Cameras last. Dropping cameras measures dependence. It does not close
+   the gap to a six-camera paper score.
+
+This machine has no H200, so ablation memory and s/step are not measured
+here. Parameter counts and frustum-point counts printed by the memory
+tool are estimates. Peak allocated, peak reserved, s/step, and the fit
+line come from the gpu-short job:
+
+```bash
+sbatch scripts/check_phase4_ablation_memory.sbatch
+```
 
 If the reference still trails the paper on drivable after labels and fp32
 geometry, the next code-supported check is the 5-cell BEV head, then the
@@ -78,6 +106,13 @@ manifest is incomplete, then the reference chain:
 ```bash
 git checkout phase-4
 bash scripts/run_phase4_full.sh
+```
+
+Seeds and ablations, any subset, independent chains:
+
+```bash
+bash scripts/run_phase4_ablations.sh all
+bash scripts/run_phase4_ablations.sh seed43 seed44 a b c d
 ```
 
 Do not overwrite `/scratch/$USER/lss-bev-cache`.

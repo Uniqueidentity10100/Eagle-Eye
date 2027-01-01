@@ -15,7 +15,7 @@ Multi-camera Bird's-Eye-View (BEV) perception on nuScenes, implementing Lift-Spl
 1. Setup + data sanity check: DONE
 2. Front-camera baselines (backward IPM, MLP view transformer): DONE. Full trainval on Explorer, commit `45c959ab1e7a`, seed 42, eval on `v1.0-trainval/val` (6019 samples).
 3. Full 6-camera LSS model: DONE. Full trainval on Explorer, 35,180 steps, seed 42, eval on `v1.0-trainval/val` (6019 samples).
-4. Ablations (cameras, backbone, resolution). Branch `phase-4` starts from `phase-3` at `a8b0fbe`.
+4. Ablations (cameras, backbone, resolution). Branch `phase-4` starts from `phase-3` at `a8b0fbe`. Phase 4 reference DONE on Explorer at `b49a1dc`: one chunk (13107975), 35,180 steps in 2h22m.
 5. Temporal fusion (warp past BEV features with ego-motion)
 6. Failure mining (night/rain/crowded, distance bands)
 7. ONNX / TensorRT FP16 + INT8 optimization
@@ -178,6 +178,25 @@ steps before (`9c45dbc`) and after:
 sbatch scripts/throughput_phase4.sbatch
 ```
 
+## Phase 4 trainval results (commit b49a1dc02492, seed 42, v1.0-trainval/val, 6019 samples)
+Phase 4 reference finished on Explorer (phase-4 at b49a1dc): one chunk (13107975), 35,180 steps in 2h22m (~0.24 s/step average incl. checkpoints/logging), spares auto-cancelled, eval and collect ran.
+
+| run | vehicle@0.5 | drivable@0.5 | vehicle_visible | drivable_visible | vehicle_best | drivable_best | veh 0-20 | veh 20-35 | veh 35-50 | veh day | veh night | veh rain | drv day | drv night | drv rain |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| phase4-lss-resnet18 | 0.2664 | 0.5228 | 0.2742 | 0.5782 | 0.2735@0.60 | 0.5447@0.35 | 0.4128 | 0.2585 | 0.1427 | 0.2682 | 0.2174 | 0.2577 | 0.5241 | 0.5000 | 0.5184 |
+
+Drivable by distance: 0.7650 / 0.6102 / 0.4271 (0-20 / 20-35 / 35-50 m).
+
+vs Phase 3 rescored on the same labels (0.2631 / 0.5208), the reference is +0.003 vehicle / +0.002 drivable, within single-seed noise, so the label and fp32 fixes were correctness fixes, not accuracy changes. Speed: Phase 3 trained at ~1.1 s/step (~10.7 h); Phase 4 at ~0.24 s/step (~2.4 h), ~4.5x, by moving per-step logging (CPU visibility mask, GPU-CPU syncs) off the training loop; the model math is unchanged. The throughput job measured 3.37 -> 0.196 s/step (17x), but its "before" doesn't match the real Phase 3 run, so quote ~4.5x as the real-world number.
+
+Seed noise is not measured yet. After seeds 43 and 44 finish:
+
+```bash
+"${CONDA_PREFIX_LSS:-/scratch/$USER/envs/lss}/bin/python" tools/summarize_phase4_seeds.py
+```
+
+That tool prints the mean and sample standard deviation over seeds 42, 43, and 44. An ablation counts as real only if its vehicle and/or drivable IoU differs from the 3-seed mean by more than 2 times the seed standard deviation. Do not fill in seed 43 or 44 numbers before those runs finish.
+
 ## Phase 2 trainval results (commit 45c959ab1e7a, seed 42, v1.0-trainval/val, 6019 samples)
 Training: 35,180 steps (20 epochs, batch 16) on one H200, about 2 h 07 min (IPM) and 2 h 10 min (view), about 0.2 s/step. Final train-batch visible vehicle IoU for IPM was 0.249 vs 0.288 on val (no overfitting gap). Full table: `results/results.md`.
 
@@ -222,11 +241,13 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - `sbatch scripts/profile_loader.sbatch`: times the six-camera loader on gpu-short.
 - `sbatch scripts/profile_train_step.sbatch`: times one training step on gpu-short, data loading excluded.
 - `sbatch scripts/throughput_phase4.sbatch`: times about 300 real Phase 4 steps before `9c45dbc` and after the cheap-metrics change. Throwaway dirs only.
+- `bash scripts/run_phase4_ablations.sh all`: queues seed 43, seed 44, and ablations a-d as independent 5-chunk chains. A subset such as `seed43 a d` is allowed.
+- `sbatch scripts/check_phase4_ablation_memory.sbatch`: batch-16 peak memory and a short steady step for the reference and ablations a-d. Does not train.
 
 ## Next steps (where we are now)
-1. After the Phase 4 cell-center cache exists, rescore the Phase 3 checkpoint against those labels with `bash scripts/run_phase3_rescore.sh`. The row name is `phase3-lss-resnet18 rescored, cell-center labels`. The original Phase 3 eval.json and the `phase3-lss-resnet18` row stay in place.
-2. The step profile is recorded above. Next, measure end-to-end s/step with `sbatch scripts/throughput_phase4.sbatch`.
-3. Launch the Phase 4 reference with `bash scripts/run_phase4_full.sh`. Compare later ablations with that run, not with Phase 3 0.265. Plan: `docs/phase4.md`.
+1. Phase 4 reference is recorded above. Compare later ablations with that run, not with Phase 3 0.265.
+2. Measure ablation memory and s/step with `sbatch scripts/check_phase4_ablation_memory.sbatch` before quoting a new rate.
+3. Launch seeds and ablations with `bash scripts/run_phase4_ablations.sh all`. After seeds 43 and 44 finish, run `tools/summarize_phase4_seeds.py`. Plan: `docs/phase4.md`.
 
 ## Interview log (bugs worth explaining)
 - BN with batch size 2 broke eval (0.277 -> 0.002 IoU). Fix: frozen backbone BN + GroupNorm decoder.

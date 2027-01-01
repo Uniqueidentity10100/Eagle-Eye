@@ -1,0 +1,81 @@
+augment:
+  brightness: 0.2
+  contrast: 0.2
+  crop_scale:
+  - 0.85
+  - 1.0
+  enabled: true
+  saturation: 0.2
+bev:
+  d_bound:
+  - 4.0
+  - 45.0
+  - 1.0
+  x_bound:
+  - -50.0
+  - 50.0
+  - 0.5
+  y_bound:
+  - -50.0
+  - 50.0
+  - 0.5
+classes:
+- vehicle
+- drivable
+data:
+  cameras:
+  - CAM_FRONT
+  - CAM_FRONT_RIGHT
+  - CAM_FRONT_LEFT
+  - CAM_BACK
+  - CAM_BACK_LEFT
+  - CAM_BACK_RIGHT
+  image_size:
+  - 224
+  - 480
+  num_workers: 8
+  root: /scratch/${USER}/nuscenes
+  version: v1.0-trainval
+labels:
+  cache_dir: /scratch/${USER}/lss-bev-cache-cell
+  categories:
+  - vehicle.car
+  - vehicle.truck
+  - vehicle.bus
+  - vehicle.trailer
+  - vehicle.construction
+  min_visibility: 2
+  raster: cell_center
+model:
+  backbone: resnet18
+  channels: 64
+  context_channels: 64
+  kind: lss
+  pretrained: true
+run:
+  name: phase4-lss-depth-4-45
+  slug: phase4-lss-depth-4-45
+seed: 42
+train:
+  amp: true
+  amp_dtype: bf16
+  batch_size: 16
+  checkpoint_dir: /scratch/${USER}/lss-phase4-depth-4-45
+  drivable_loss_weight: 1.0
+  epochs: 20
+  focal: false
+  focal_gamma: 2.0
+  grad_clip: 1.0
+  log_every: 50
+  log_images_every: 200
+  lr: 0.0002
+  min_lr: 1.0e-06
+  pos_weight_vehicle: 5.0
+  save_every: 1000
+  steps: 35180
+  vehicle_loss_weight: 1.0
+  warmup_steps: 500
+  weight_decay: 0.01
+wandb:
+  enabled: true
+  project: lss-nuscenes

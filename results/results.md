@@ -11,5 +11,7 @@ Distance bands and day/night/rain are full-grid slices. Rain is not exclusive of
 | 2026-12-23 00:52:05 | phase2-view-resnet18 | view_transform | v1.0-trainval/val | 0.0408 | 0.4786 | 0.0507 | 0.6516 | 0.0639@0.2500 | 0.5036@0.3000 | 0.0674 | 0.0333 | 0.0181 | 0.0414 | 0.0186 | 0.0368 | 0.4841 | 0.3857 | 0.4472 | 45c959ab1e7a | 42 |
 | 2026-12-25 10:39:48 | phase3-lss-resnet18 | lss | v1.0-trainval/val | 0.2650 | 0.5258 | 0.2724 | 0.5812 | 0.2751@0.6000 | 0.5462@0.3000 | 0.4107 | 0.2564 | 0.1467 | 0.2665 | 0.2205 | 0.2629 | 0.5276 | 0.4949 | 0.5176 | 11aa216da4ec | 42 |
 | 2026-12-29 04:42:07 | phase3-lss-resnet18 rescored, cell-center labels | lss | v1.0-trainval/val | 0.2631 | 0.5208 | 0.2706 | 0.5763 | 0.2722@0.6000 | 0.5437@0.3000 | 0.4074 | 0.2554 | 0.1448 | 0.2645 | 0.2216 | 0.2615 | 0.5224 | 0.4921 | 0.5116 | 2512d6844691 | 42 |
+| 2026-12-29 10:40:24 | phase4-lss-resnet18 | lss | v1.0-trainval/val | 0.2664 | 0.5228 | 0.2742 | 0.5782 | 0.2735@0.6000 | 0.5447@0.3500 | 0.4128 | 0.2585 | 0.1427 | 0.2682 | 0.2174 | 0.2577 | 0.5241 | 0.5000 | 0.5184 | b49a1dc02492 | 42 |
 
 Phase 3 provenance: steps 0-4000 ran on 11aa216, steps 4000-35180 on a8b0fbe (resume plumbing fix only).
+Phase 4 reference drivable by distance: 0.7650 / 0.6102 / 0.4271 (0-20 / 20-35 / 35-50 m).
