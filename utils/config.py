@@ -55,6 +55,12 @@ def _validate(cfg: dict) -> None:
     if kind == "lss":
         if cameras != list(CAMERAS):
             raise ValueError(f"data.cameras must be {list(CAMERAS)}")
+        backbone = str(cfg["model"].get("backbone", "tiny"))
+        if backbone not in ("tiny", "resnet18", "efficientnet_b0", "resnet18_deep", "efficientnet_b0_deep"):
+            raise ValueError(
+                "model.backbone must be tiny, resnet18, efficientnet_b0, "
+                f"resnet18_deep, or efficientnet_b0_deep, got {backbone}"
+            )
     elif kind in ("ipm", "view_transform"):
         if cameras != ["CAM_FRONT"]:
             raise ValueError("ipm and view_transform use only CAM_FRONT, in that order")

@@ -46,6 +46,16 @@ Three facts in this repo do bear on drivable:
   farther than that from a splat hit stays a decoder guess.
 - The camera encoder in `models/encoder.py` is stride 8. At 224×480 the
   feature map is 28×60. The paper backbone is EfficientNet-B0.
+- The reference encoder is truncated, not the full ImageNet trunk.
+  `_resnet18_stride8` keeps conv1, bn1, relu, maxpool, layer1, and
+  layer2. Per-stage parameter counts: conv1 9,408, bn1 128, layer1
+  147,968, layer2 525,568. Body 683,072 plus projection 8,256 is
+  691,328. Full ResNet-18 is 11,689,512. `_efficientnet_stride8` keeps
+  `features[0]`–`features[3]`: 928, 1,448, 16,714, 46,640. Body 65,730
+  plus projection 2,624 is 68,354. Full EfficientNet-B0 is 5,288,548.
+  The cancelled truncated B0 LSS model had 149,488 parameters. The
+  reference LSS model has 772,462. The paper runs EfficientNet-B0 to
+  stride 32, then upsamples and concatenates with the stride-16 map.
 
 A 128×352 run matches the paper image size. On the 4 overfit mini samples
 that size covers 0.459 of vehicle cells and 0.469 of drivable cells,
@@ -72,9 +82,31 @@ drivable gap.
    An ablation counts as real only if its vehicle and/or drivable IoU
    differs from the 3-seed mean by more than 2 times the seed standard
    deviation. Do not invent seed 43 or 44 scores before those runs finish.
-3. EfficientNet-B0, `configs/phase4_efficientnet.yaml`. The encoder
-   already builds `efficientnet_b0`. Pretrained weights are
-   `$TORCH_HOME/hub/checkpoints/efficientnet_b0_rwightman-7f5810bc.pth`.
+3. Deep encoders, one change each versus the reference. Ablation a, the
+   truncated EfficientNet-B0 in `configs/phase4_efficientnet.yaml`, was
+   cancelled: a truncated B0 versus a truncated ResNet-18 does not test
+   the paper backbone.
+   - a1, `configs/phase4_resnet18_deep.yaml`, backbone `resnet18_deep`.
+     Full ResNet-18 through layer4. The neck upsamples layer4 to layer3
+     and concatenates, fuses, upsamples that to layer2 and concatenates,
+     fuses, and projects to 64 channels. Splat grid and depth bins stay
+     the reference values. Checkpoint dir
+     `/scratch/$USER/lss-phase4-resnet18-deep`.
+   - a2, `configs/phase4_efficientnet_deep.yaml`, backbone
+     `efficientnet_b0_deep`. Full EfficientNet-B0 through `features[8]`.
+     Paper concat: upsample `features[8]` (1280 channels, stride 32) and
+     concatenate with `features[5]` (112 channels, last stride-16 map).
+     That concat is still coarser than stride 8, so the neck then
+     upsamples and concatenates with `features[3]` (40 channels, stride
+     8) and projects to 64. Checkpoint dir
+     `/scratch/$USER/lss-phase4-efficientnet-b0-deep`.
+   Both reuse the cached ImageNet files. Backbone BatchNorm on layer3,
+   layer4, and the later EfficientNet stages is frozen by the same
+   `_freeze_batchnorm` walk: eval mode, affine scale and bias not
+   trained. The neck and the BEV decoder use GroupNorm.
+   Local parameter counts from the built models: a1 LSS 13,478,510,
+   a2 LSS 5,579,722. fp32 weight storage estimate: 53,914,040 bytes
+   and 22,318,888 bytes. Those byte counts are not H200 peak memory.
 4. Depth 4–45 m, `configs/phase4_depth_4_45.yaml`. 41 bins of 1 m.
 5. Depth 1–60 m, `configs/phase4_depth_1_60.yaml`. 59 bins of 1 m. The
    grid edge is 50 m and the corners are about 70 m.
@@ -85,13 +117,16 @@ drivable gap.
 7. Cameras last. Dropping cameras measures dependence. It does not close
    the gap to a six-camera paper score.
 
-This machine has no H200, so ablation memory and s/step are not measured
-here. Parameter counts and frustum-point counts printed by the memory
-tool are estimates. Peak allocated, peak reserved, s/step, and the fit
-line come from the gpu-short job:
+H200 memory check, measured by the user, batch 16: peak allocated
+reference 8.1 GB, a 12.1 GB, b 7.7 GB, c 10.1 GB, d 3.4 GB. GPU s/step
+0.046 / 0.067 / 0.044 / 0.055 / 0.023, all far below the ~0.2 s loader
+time. All five fitted. This machine has no H200, so a1 and a2 memory is
+not measured here. Parameter counts printed by the memory tool are
+estimates. Peak allocated, peak reserved, s/step, and the fit line for
+a1 and a2 come from:
 
 ```bash
-sbatch scripts/check_phase4_ablation_memory.sbatch
+sbatch scripts/check_phase4_deep_memory.sbatch
 ```
 
 If the reference still trails the paper on drivable after labels and fp32
@@ -112,7 +147,7 @@ Seeds and ablations, any subset, independent chains:
 
 ```bash
 bash scripts/run_phase4_ablations.sh all
-bash scripts/run_phase4_ablations.sh seed43 seed44 a b c d
+bash scripts/run_phase4_ablations.sh seed43 seed44 a1 a2 b c d
 ```
 
 Default is 2 chunks per chain. A Phase 4 run is about 2.4 h, so two 8 h

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Submit Phase 4 seed and ablation chains. Independent dirs and jobs files.
 #   bash scripts/run_phase4_ablations.sh all
-#   bash scripts/run_phase4_ablations.sh --chunks 2 seed43 a
-#   bash scripts/run_phase4_ablations.sh --dry-run seed43 a
+#   bash scripts/run_phase4_ablations.sh --chunks 2 seed43 a1
+#   bash scripts/run_phase4_ablations.sh --dry-run seed43 a1
 # Default 2 chunks: Phase 4 is about 2.4 h. gpu MaxSubmitPU 8 MaxJobsPU 4.
 # gpu-short MaxSubmitPU 8 MaxJobsPU 2. short MaxJobsPU 50, no submit limit.
 # Dry-run does not call sbatch or squeue.
@@ -25,7 +25,7 @@ DRY_RUN=0
 SELECTED=()
 
 usage() {
-  echo "Usage: bash scripts/run_phase4_ablations.sh [--dry-run] [--chunks N] [all|seed43|seed44|a|b|c|d ...]" >&2
+  echo "Usage: bash scripts/run_phase4_ablations.sh [--dry-run] [--chunks N] [all|seed43|seed44|a1|a2|b|c|d ...]" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -37,8 +37,8 @@ while [[ $# -gt 0 ]]; do
       ;;
     --chunks=*) CHUNKS="${1#*=}" ;;
     -h|--help) usage; exit 0 ;;
-    all) SELECTED+=(seed43 seed44 a b c d) ;;
-    seed43|seed44|a|b|c|d) SELECTED+=("$1") ;;
+    all) SELECTED+=(seed43 seed44 a1 a2 b c d) ;;
+    seed43|seed44|a1|a2|b|c|d) SELECTED+=("$1") ;;
     *)
       echo "Unknown run '$1'." >&2
       usage
@@ -84,7 +84,8 @@ run_config() {
   case "$1" in
     seed43) echo "configs/phase4_lss_seed43.yaml" ;;
     seed44) echo "configs/phase4_lss_seed44.yaml" ;;
-    a) echo "configs/phase4_efficientnet.yaml" ;;
+    a1) echo "configs/phase4_resnet18_deep.yaml" ;;
+    a2) echo "configs/phase4_efficientnet_deep.yaml" ;;
     b) echo "configs/phase4_depth_4_45.yaml" ;;
     c) echo "configs/phase4_depth_1_60.yaml" ;;
     d) echo "configs/phase4_image_128x352.yaml" ;;
@@ -95,7 +96,8 @@ run_dir() {
   case "$1" in
     seed43) echo "/scratch/${USER}/lss-phase4-seed43" ;;
     seed44) echo "/scratch/${USER}/lss-phase4-seed44" ;;
-    a) echo "/scratch/${USER}/lss-phase4-efficientnet-b0" ;;
+    a1) echo "/scratch/${USER}/lss-phase4-resnet18-deep" ;;
+    a2) echo "/scratch/${USER}/lss-phase4-efficientnet-b0-deep" ;;
     b) echo "/scratch/${USER}/lss-phase4-depth-4-45" ;;
     c) echo "/scratch/${USER}/lss-phase4-depth-1-60" ;;
     d) echo "/scratch/${USER}/lss-phase4-image-128x352" ;;
@@ -106,7 +108,8 @@ run_job() {
   case "$1" in
     seed43) echo "lss-phase4-seed43" ;;
     seed44) echo "lss-phase4-seed44" ;;
-    a) echo "lss-phase4-effb0" ;;
+    a1) echo "lss-phase4-r18deep" ;;
+    a2) echo "lss-phase4-effdeep" ;;
     b) echo "lss-phase4-d445" ;;
     c) echo "lss-phase4-d160" ;;
     d) echo "lss-phase4-128x352" ;;

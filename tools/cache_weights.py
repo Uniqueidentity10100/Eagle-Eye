@@ -41,6 +41,13 @@ WEIGHTS = (
     },
 )
 BACKBONES = tuple(spec["name"] for spec in WEIGHTS)
+# Deep trunks reuse the same ImageNet files as the truncated encoders.
+BACKBONE_WEIGHT = {
+    "resnet18": "resnet18",
+    "resnet18_deep": "resnet18",
+    "efficientnet_b0": "efficientnet_b0",
+    "efficientnet_b0_deep": "efficientnet_b0",
+}
 
 
 def torch_home() -> Path:
@@ -103,8 +110,9 @@ def needed_backbones(configs: list[str]) -> list[str]:
         if not bool(cfg.get("model", {}).get("pretrained", False)):
             continue
         backbone = str(cfg.get("model", {}).get("backbone", "resnet18"))
-        if backbone in BACKBONES and backbone not in names:
-            names.append(backbone)
+        weight_name = BACKBONE_WEIGHT.get(backbone)
+        if weight_name in BACKBONES and weight_name not in names:
+            names.append(weight_name)
     return names
 
 

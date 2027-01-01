@@ -189,6 +189,15 @@ Drivable by distance: 0.7650 / 0.6102 / 0.4271 (0-20 / 20-35 / 35-50 m).
 
 vs Phase 3 rescored on the same labels (0.2631 / 0.5208), the reference is +0.003 vehicle / +0.002 drivable, within single-seed noise, so the label and fp32 fixes were correctness fixes, not accuracy changes. Speed: Phase 3 trained at ~1.1 s/step (~10.7 h); Phase 4 at ~0.24 s/step (~2.4 h), ~4.5x, by moving per-step logging (CPU visibility mask, GPU-CPU syncs) off the training loop; the model math is unchanged. The throughput job measured 3.37 -> 0.196 s/step (17x), but its "before" doesn't match the real Phase 3 run, so quote ~4.5x as the real-world number.
 
+The reference encoder is truncated. `_resnet18_stride8` keeps stem + layer1 + layer2 only: conv1 9,408, bn1 128, layer1 147,968, layer2 525,568, body 683,072, plus the 1x1 projection 8,256, encoder 691,328. Full ResNet-18 is 11,689,512. `_efficientnet_stride8` keeps `features[0]` through `features[3]`: 928, 1,448, 16,714, 46,640, body 65,730, plus projection 2,624, encoder 68,354. Full EfficientNet-B0 is 5,288,548. The cancelled truncated B0 LSS total was 149,488. The reference LSS total is 772,462. The paper uses the full EfficientNet-B0 trunk to stride 32, then upsamples and concatenates with the stride-16 features.
+
+H200 memory check, measured by the user: peak allocated reference 8.1 GB, a 12.1 GB, b 7.7 GB, c 10.1 GB, d 3.4 GB. GPU s/step 0.046 / 0.067 / 0.044 / 0.055 / 0.023, all far below the ~0.2 s loader time. All five fitted. Ablation a was cancelled because a truncated EfficientNet-B0 versus a truncated ResNet-18 does not test the paper's encoder.
+
+Deep-encoder ablations, one change each versus the reference, seed 42:
+- a1 `configs/phase4_resnet18_deep.yaml`: full ResNet-18 through layer4. Neck: upsample layer4 to layer3 and concatenate, fuse, upsample that to layer2 and concatenate, fuse, project to 64. Output stays stride 8, 28×60 at 224×480.
+- a2 `configs/phase4_efficientnet_deep.yaml`: full EfficientNet-B0 through `features[8]`. Paper concat: upsample `features[8]` (1280 ch, stride 32) and concatenate with `features[5]` (112 ch, last stride-16 map). That concat is still stride 16, so the neck then upsamples and concatenates with `features[3]` (40 ch, stride 8), then projects to 64.
+Backbone BatchNorm on the new stages is frozen the same way as the truncated encoder: `_freeze_batchnorm` walks every BatchNorm, sets eval, and turns off affine grads. The neck and the BEV decoder use GroupNorm. ImageNet files stay `resnet18-f37072fd.pth` and `efficientnet_b0_rwightman-7f5810bc.pth`. Local parameter counts, pretrained=False, built models: a1 LSS 13,478,510 (encoder 13,397,376: stem 9,536, layer1 147,968, layer2 525,568, layer3 2,099,712, layer4 8,393,728, fuse16 1,769,984, fuse8 442,624, proj 8,256). a2 LSS 5,579,722 (encoder 5,498,588: features 4,007,548 plus fuse16 1,403,360 and fuse8 87,680). fp32 parameter storage estimate: a1 53,914,040 bytes, a2 22,318,888 bytes. That estimate is weights only, not peak training memory. This machine has no H200, so a1 and a2 memory is not measured here.
+
 Seed noise is not measured yet. After seeds 43 and 44 finish:
 
 ```bash
@@ -242,12 +251,13 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - `sbatch scripts/profile_loader.sbatch`: times the six-camera loader on gpu-short.
 - `sbatch scripts/profile_train_step.sbatch`: times one training step on gpu-short, data loading excluded.
 - `sbatch scripts/throughput_phase4.sbatch`: times about 300 real Phase 4 steps before `9c45dbc` and after the cheap-metrics change. Throwaway dirs only.
-- `bash scripts/run_phase4_ablations.sh all`: queues seed 43, seed 44, and ablations a-d as independent chains. Default 2 chunks (`CHUNKS` or `--chunks`). Skips a run if gpu jobs + CHUNKS would exceed 8, or gpu-short jobs + 1 eval would exceed 8. Prints submitted and skipped runs and the resubmit command.
-- `sbatch scripts/check_phase4_ablation_memory.sbatch`: batch-16 peak memory and a short steady step for the reference and ablations a-d. Does not train.
+- `bash scripts/run_phase4_ablations.sh all`: queues seed 43, seed 44, and ablations a1, a2, b, c, d as independent chains. Default 2 chunks (`CHUNKS` or `--chunks`). Skips a run if gpu jobs + CHUNKS would exceed 8, or gpu-short jobs + 1 eval would exceed 8. Prints submitted and skipped runs and the resubmit command.
+- `sbatch scripts/check_phase4_ablation_memory.sbatch`: batch-16 peak memory and a short steady step for the reference and ablations a1, a2, b, c, d. Does not train.
+- `sbatch scripts/check_phase4_deep_memory.sbatch`: the same gpu-short memory check for a1 and a2 only. Does not train.
 
 ## Next steps (where we are now)
-1. Phase 4 reference is recorded above. Compare later ablations with that run, not with Phase 3 0.265.
-2. Measure ablation memory and s/step with `sbatch scripts/check_phase4_ablation_memory.sbatch` before quoting a new rate.
+1. Phase 4 reference is recorded above. Compare later ablations with that run, not with Phase 3 0.265. The reference encoder stays the truncated stride-8 ResNet-18.
+2. Measure a1 and a2 memory with `sbatch scripts/check_phase4_deep_memory.sbatch` before quoting a new rate. Do not invent H200 numbers for those two runs.
 3. Launch seeds and ablations with `bash scripts/run_phase4_ablations.sh all`. After seeds 43 and 44 finish, run `tools/summarize_phase4_seeds.py`. Plan: `docs/phase4.md`.
 
 ## Interview log (bugs worth explaining)

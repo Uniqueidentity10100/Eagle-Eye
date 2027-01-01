@@ -27,7 +27,8 @@ from utils.synthetic import synthetic_batch
 
 CONFIGS = (
     ("reference", "configs/phase4_lss.yaml"),
-    ("a", "configs/phase4_efficientnet.yaml"),
+    ("a1", "configs/phase4_resnet18_deep.yaml"),
+    ("a2", "configs/phase4_efficientnet_deep.yaml"),
     ("b", "configs/phase4_depth_4_45.yaml"),
     ("c", "configs/phase4_depth_1_60.yaml"),
     ("d", "configs/phase4_image_128x352.yaml"),
@@ -110,7 +111,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--steps", type=int, default=4)
-    parser.add_argument("--only", default="", help="Comma-separated labels: reference,a,b,c,d")
+    parser.add_argument("--only", default="", help="Comma-separated labels: reference,a1,a2,b,c,d")
     return parser.parse_args()
 
 

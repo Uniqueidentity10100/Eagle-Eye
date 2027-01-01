@@ -53,9 +53,9 @@ else
       continue
     fi
     case "${backbone}" in
-      efficientnet_b0) need_efficientnet=1 ;;
+      efficientnet_b0|efficientnet_b0_deep) need_efficientnet=1 ;;
       tiny) ;;
-      ""|resnet18) need_resnet=1 ;;
+      ""|resnet18|resnet18_deep) need_resnet=1 ;;
       *)
         echo "Unknown backbone ${backbone} in ${config}." >&2
         exit 1

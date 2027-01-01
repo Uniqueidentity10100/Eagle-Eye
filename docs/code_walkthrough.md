@@ -167,13 +167,49 @@ standard deviation. An ablation counts as real only if vehicle and/or
 drivable IoU differs from that mean by more than 2 times the seed
 standard deviation.
 
-Ablations change one field each: EfficientNet-B0, depth 4-45 m (41 bins),
-depth 1-60 m (59 bins), or image 128×352. EfficientNet-B0 is already in
-`models/encoder.py` and reads the cached TORCH_HOME weights. The 128×352
-run reuses the cell-center BEV cache. `scripts/run_phase4_ablations.sh`
-queues any subset as independent 2-chunk chains, and skips a run that
-would exceed the gpu or gpu-short submit cap. Memory and s/step for those
-configs are measured by `sbatch scripts/check_phase4_ablation_memory.sbatch`.
+The reference encoder is truncated at stride 8. `_resnet18_stride8` is
+`nn.Sequential(conv1, bn1, relu, maxpool, layer1, layer2)`: conv1 9,408
+params, bn1 128, layer1 147,968, layer2 525,568, body 683,072, plus a
+1x1 projection of 8,256, encoder 691,328. Full ResNet-18 is 11,689,512.
+`_efficientnet_stride8` walks `features` until a 64×64 probe reaches
+8×8 and keeps `features[0]` through `features[3]`: 928, 1,448, 16,714,
+46,640, body 65,730, plus projection 2,624, encoder 68,354. Full
+EfficientNet-B0 is 5,288,548. At 224×480 both truncated maps are 28×60.
+The paper backbone is the full EfficientNet-B0 trunk to stride 32.
+
+Ablation a, truncated EfficientNet-B0, was cancelled. A truncated B0
+versus a truncated ResNet-18 does not test the paper encoder. The
+replacement ablations change only the encoder:
+
+- a1 `resnet18_deep` keeps stem through layer4. layer4 is 512 channels
+  at stride 32, layer3 is 256 at stride 16, layer2 is 128 at stride 8.
+  The neck upsamples layer4, concatenates with layer3, fuses with
+  GroupNorm, upsamples that, concatenates with layer2, fuses, and
+  projects to 64. The splat still sees a stride-8 map.
+- a2 `efficientnet_b0_deep` keeps all nine `features` blocks.
+  `features[3]` is 40 channels at stride 8, `features[5]` is 112
+  channels at stride 16, `features[8]` is 1280 channels at stride 32.
+  The paper step upsamples the last reduction and concatenates with the
+  previous reduction: `features[8]` onto `features[5]`. That concat is
+  still stride 16, so the neck then upsamples and concatenates with
+  `features[3]`, then projects to 64.
+
+`Encoder._freeze_batchnorm` still walks every BatchNorm on the deep
+trunks, including the new stages: eval mode, affine not trained. The
+neck uses GroupNorm, matching the BEV decoder. Both deep names load the
+same cached files as the truncated names. Built LSS parameter counts:
+a1 13,478,510, a2 5,579,722.
+
+The 128×352 run reuses the cell-center BEV cache.
+`scripts/run_phase4_ablations.sh` queues seed43, seed44, a1, a2, b, c,
+and d as independent 2-chunk chains, and skips a run that would exceed
+the gpu or gpu-short submit cap. Memory and s/step for a1 and a2 are
+measured by `sbatch scripts/check_phase4_deep_memory.sbatch`.
+
+H200 memory check, measured by the user: peak allocated reference
+8.1 GB, a 12.1 GB, b 7.7 GB, c 10.1 GB, d 3.4 GB. GPU s/step 0.046 /
+0.067 / 0.044 / 0.055 / 0.023. Those numbers are the user's measurement.
+a1 and a2 have no H200 measurement on this machine.
 
 ## Phase 4 convention
 

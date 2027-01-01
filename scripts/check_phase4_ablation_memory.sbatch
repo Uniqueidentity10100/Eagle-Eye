@@ -11,8 +11,8 @@
 #SBATCH --error=outputs/slurm/%x-%j.err
 
 # Batch-16 memory and a short steady forward/backward for the Phase 4
-# reference and ablations a-d. Does not train a run. gpu-short, not the
-# login node.
+# reference and ablations a1, a2, b, c, d. Does not train a run. gpu-short,
+# not the login node.
 
 set -euo pipefail
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then

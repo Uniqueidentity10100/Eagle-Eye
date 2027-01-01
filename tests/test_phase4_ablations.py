@@ -20,7 +20,8 @@ REF = load_config(ROOT / "configs" / "phase4_lss.yaml")
 RUNS = {
     "seed43": ROOT / "configs" / "phase4_lss_seed43.yaml",
     "seed44": ROOT / "configs" / "phase4_lss_seed44.yaml",
-    "a": ROOT / "configs" / "phase4_efficientnet.yaml",
+    "a1": ROOT / "configs" / "phase4_resnet18_deep.yaml",
+    "a2": ROOT / "configs" / "phase4_efficientnet_deep.yaml",
     "b": ROOT / "configs" / "phase4_depth_4_45.yaml",
     "c": ROOT / "configs" / "phase4_depth_1_60.yaml",
     "d": ROOT / "configs" / "phase4_image_128x352.yaml",
@@ -58,7 +59,8 @@ def test_seed_and_ablation_configs_are_isolated_and_change_one_thing():
     expected_change = {
         "seed43": {"seed"},
         "seed44": {"seed"},
-        "a": {"model.backbone"},
+        "a1": {"model.backbone"},
+        "a2": {"model.backbone"},
         "b": {"bev.d_bound"},
         "c": {"bev.d_bound"},
         "d": {"data.image_size"},
@@ -86,9 +88,16 @@ def test_seed_and_ablation_configs_are_isolated_and_change_one_thing():
             assert cfg["model"] == REF["model"]
             assert cfg["data"]["image_size"] == REF["data"]["image_size"]
             assert cfg["bev"] == REF["bev"]
-        if key == "a":
-            assert cfg["model"]["backbone"] == "efficientnet_b0"
+        if key == "a1":
+            assert cfg["model"]["backbone"] == "resnet18_deep"
             assert cfg["seed"] == 42
+            assert cfg["run"]["name"] == "phase4-lss-resnet18-deep"
+            assert cfg["train"]["checkpoint_dir"].endswith("/lss-phase4-resnet18-deep")
+        if key == "a2":
+            assert cfg["model"]["backbone"] == "efficientnet_b0_deep"
+            assert cfg["seed"] == 42
+            assert cfg["run"]["name"] == "phase4-lss-efficientnet-b0-deep"
+            assert cfg["train"]["checkpoint_dir"].endswith("/lss-phase4-efficientnet-b0-deep")
         if key == "b":
             assert cfg["bev"]["d_bound"] == [4.0, 45.0, 1.0]
             assert int(depth_bin_centers(cfg["bev"]["d_bound"]).numel()) == 41
@@ -131,7 +140,7 @@ def test_ablation_launcher_parses_a_subset_and_prints_job_ids_without_submitting
     )
     assert bad.returncode != 0
     result = subprocess.run(
-        ["bash", "scripts/run_phase4_ablations.sh", "--dry-run", "seed43", "a"],
+        ["bash", "scripts/run_phase4_ablations.sh", "--dry-run", "seed43", "a1"],
         cwd=ROOT,
         check=True,
         capture_output=True,
@@ -139,7 +148,7 @@ def test_ablation_launcher_parses_a_subset_and_prints_job_ids_without_submitting
     )
     text = result.stdout + result.stderr
     assert "run seed43" in text
-    assert "run a" in text
+    assert "run a1" in text
     assert "DRY-seed43-chunk-1" in text
     assert "DRY-seed43-chunk-2" in text
     assert "DRY-seed43-chunk-3" not in text
@@ -151,10 +160,10 @@ def test_ablation_launcher_parses_a_subset_and_prints_job_ids_without_submitting
         text=True,
     )
     assert "DRY-seed43-chunk-5" in five.stdout
-    assert "DRY-a-eval" in text
-    assert "DRY-a-collect" in text
+    assert "DRY-a1-eval" in text
+    assert "DRY-a1-collect" in text
     assert "lss-phase4-seed43" in text
-    assert "lss-phase4-efficientnet-b0" in text
+    assert "lss-phase4-resnet18-deep" in text
     assert "Dry run: no jobs were submitted." in text
     assert "seed44" not in text.split("selected:")[1].splitlines()[0]
     all_runs = subprocess.run(
@@ -165,9 +174,17 @@ def test_ablation_launcher_parses_a_subset_and_prints_job_ids_without_submitting
         text=True,
     )
     all_text = all_runs.stdout
-    for name in ("seed43", "seed44", "a", "b", "c", "d"):
+    for name in ("seed43", "seed44", "a1", "a2", "b", "c", "d"):
         assert f"run {name}" in all_text
         assert f"DRY-{name}-chunk-1" in all_text
+    assert "run a\n" not in all_text
+    cancelled = subprocess.run(
+        ["bash", "scripts/run_phase4_ablations.sh", "--dry-run", "a"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert cancelled.returncode != 0
 
 
 def test_seed_summary_reads_fixture_rows_and_refuses_missing_seeds(tmp_path):
@@ -267,7 +284,7 @@ def test_ablation_launcher_skips_when_gpu_or_gpu_short_budget_is_full(tmp_path):
     env["LSS_TEST_GPU_JOBS"] = "0"
     env["LSS_TEST_GPU_SHORT_JOBS"] = "8"
     short_skip = subprocess.run(
-        ["bash", "scripts/run_phase4_ablations.sh", "a"],
+        ["bash", "scripts/run_phase4_ablations.sh", "a1"],
         cwd=ROOT,
         env=env,
         check=True,
@@ -276,7 +293,7 @@ def test_ablation_launcher_skips_when_gpu_or_gpu_short_budget_is_full(tmp_path):
     )
     short_text = short_skip.stdout + short_skip.stderr
     assert "gpu-short submit cap" in short_text
-    assert "Skipped for the gpu submit cap: a" in short_text
+    assert "Skipped for the gpu submit cap: a1" in short_text
 
 
 def test_ablation_launcher_rolls_back_a_partial_chain(tmp_path):
@@ -362,5 +379,12 @@ def test_memory_check_job_is_gpu_short_and_does_not_train():
     tool = (ROOT / "tools" / "check_ablation_memory.py").read_text()
     assert "peak_allocated_bytes" in tool
     assert "estimate" in tool
-    assert "phase4_efficientnet.yaml" in tool
+    assert "phase4_resnet18_deep.yaml" in tool
+    assert "phase4_efficientnet_deep.yaml" in tool
+    assert "phase4_efficientnet.yaml" not in tool
     subprocess.check_call(["bash", "-n", "scripts/check_phase4_ablation_memory.sbatch"], cwd=ROOT)
+    deep = (ROOT / "scripts" / "check_phase4_deep_memory.sbatch").read_text()
+    assert "gpu-short" in deep
+    assert "--only a1,a2" in deep
+    assert "train.py" not in deep
+    subprocess.check_call(["bash", "-n", "scripts/check_phase4_deep_memory.sbatch"], cwd=ROOT)
