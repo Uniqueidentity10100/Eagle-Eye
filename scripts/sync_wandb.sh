@@ -34,13 +34,22 @@ dirs=()
 if [[ -d wandb ]]; then
   dirs+=(wandb)
 fi
+LSS_RUNS_ROOT="${LSS_RUNS_ROOT:-/scratch/${USER}}"
 for run_dir in \
   "/scratch/${USER}/lss-phase2-ipm/wandb" \
   "/scratch/${USER}/lss-phase2-view/wandb" \
   "/scratch/${USER}/lss-phase3/wandb" \
   "/scratch/${USER}/lss-phase3-debug/wandb" \
   "/scratch/${USER}/lss-phase3-overfit/wandb" \
-  "/scratch/${USER}/lss-phase4/wandb"; do
+  "/scratch/${USER}/lss-phase4/wandb" \
+  "${LSS_RUNS_ROOT}/lss-phase4/wandb" \
+  "${LSS_RUNS_ROOT}/lss-phase4-seed43/wandb" \
+  "${LSS_RUNS_ROOT}/lss-phase4-seed44/wandb" \
+  "${LSS_RUNS_ROOT}/lss-phase4-resnet18-deep/wandb" \
+  "${LSS_RUNS_ROOT}/lss-phase4-efficientnet-b0-deep/wandb" \
+  "${LSS_RUNS_ROOT}/lss-phase4-depth-4-45/wandb" \
+  "${LSS_RUNS_ROOT}/lss-phase4-depth-1-60/wandb" \
+  "${LSS_RUNS_ROOT}/lss-phase4-image-128x352/wandb"; do
   if [[ -d "${run_dir}" ]]; then
     dirs+=("${run_dir}")
   fi

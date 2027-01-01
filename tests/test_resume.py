@@ -132,6 +132,7 @@ def test_interrupted_run_matches_uninterrupted(tmp_path):
     assert record["seed"] == 0
     assert record["config"] == "configs/phase2_debug.yaml"
     assert record["git_commit"] == resumed["git_commit"]
+    assert record["checkpoint_dir"] == str(split)
     assert not (split / "DONE").exists()
 
 

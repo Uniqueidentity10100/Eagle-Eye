@@ -60,7 +60,8 @@ train:
   amp: true
   amp_dtype: bf16
   batch_size: 16
-  checkpoint_dir: /scratch/${USER}/lss-phase4-efficientnet-b0
+  save_epochs: false
+  checkpoint_dir: ${LSS_RUNS_ROOT}/lss-phase4-efficientnet-b0
   drivable_loss_weight: 1.0
   epochs: 20
   focal: false

@@ -265,6 +265,7 @@ def main() -> None:
             "config": str(args.config),
             "seed": int(cfg["seed"]),
             "started": now_iso(),
+            "checkpoint_dir": str(ckpt_dir),
             "config_snapshot": cfg,
         }
     else:
@@ -273,6 +274,7 @@ def main() -> None:
         record.setdefault("git_commit", commit_now)
         record.setdefault("config", str(args.config))
         record.setdefault("seed", int(cfg["seed"]))
+        record["checkpoint_dir"] = str(ckpt_dir)
     write_json(run_path, record)
     provenance_commit = str(record["git_commit"])
 

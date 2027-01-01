@@ -226,7 +226,9 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - SLURM. Partitions: `gpu` (1 GPU, 8 h max), `gpu-short` (2 h max, higher priority), `short` (CPU). H200 GPUs.
 - Per-user QoS, checked with sacctmgr and scontrol: gpu (training chunks) MaxSubmitPU 8, MaxJobsPU 4. gpu-short (evals, memory checks, profiling) MaxSubmitPU 8, MaxJobsPU 2. short (collects, cache) MaxJobsPU 50, no submit limit. User QoS `normal` has none of these GPU caps. With CHUNKS=2, four Phase 4 chains can be submitted (8 gpu jobs) and all 4 first chunks can run at once.
 - Never run heavy work on the login node. Installs and data processing go in `srun --pty bash` or sbatch jobs.
-- `/scratch/$USER` holds the dataset, conda env (`/scratch/$USER/envs/lss`), label cache, ImageNet weights (`/scratch/$USER/torch`), and checkpoints. Scratch is purged and the cluster is near storage limits: keep only what's needed, and the collect job copies results to `$HOME/lss-results/<run-name>`.
+- `/scratch/$USER` holds the dataset, conda env (`/scratch/$USER/envs/lss`), label cache, and ImageNet weights (`/scratch/$USER/torch`). Scratch is purged and the cluster is near storage limits: keep only what's needed, and the collect job copies results to `$HOME/lss-results/<run-name>`.
+- Explorer scratch quota incident: `/scratch/$USER` rejected new files and directories with "Disk quota exceeded" even after deleting about 5 GB and about 34k files. Current scratch use was about 39 GB and about 280k files (nuscenes, envs, lss-bev-cache-cell, run dirs). Existing files could still be read. Home (`/home/$USER`) was writable, with 11 GB used. Seed runs failed at mkdir of their checkpoint dirs. Research Computing was asked for the limits.
+- Workaround: `LSS_RUNS_ROOT` is the run-output root. Default `/scratch/$USER`, so unset keeps the old paths. Set `LSS_RUNS_ROOT=$HOME/lss-runs` to put new checkpoint dirs, `eval.json`, and wandb dirs on home. Dataset, cell-center label cache, `TORCH_HOME`, and the conda env stay on scratch and are only read. Phase 4 configs set `save_epochs: false` and keep `last.pt` only. Launchers refuse to submit if a probe file and directory cannot be created under `LSS_RUNS_ROOT`.
 - Code lives in `~/Eagle-Eye`.
 - wandb: jobs fall back to offline mode if api.wandb.ai is unreachable; sync with `bash scripts/sync_wandb.sh` from the login node.
 - GPU nodes have no outbound internet. Cache ImageNet weights on a CPU compute node with `tools/cache_weights.py` before submitting training. The launcher refuses to submit if those files are missing.
@@ -258,7 +260,7 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 ## Next steps (where we are now)
 1. Phase 4 reference is recorded above. Compare later ablations with that run, not with Phase 3 0.265. The reference encoder stays the truncated stride-8 ResNet-18.
 2. Measure a1 and a2 memory with `sbatch scripts/check_phase4_deep_memory.sbatch` before quoting a new rate. Do not invent H200 numbers for those two runs.
-3. Launch seeds and ablations with `bash scripts/run_phase4_ablations.sh all`. After seeds 43 and 44 finish, run `tools/summarize_phase4_seeds.py`. Plan: `docs/phase4.md`.
+3. Scratch currently rejects new run directories. Cancel any held seed or ablation chain, then relaunch with `LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh seed43 seed44 a2 c`. After seeds 43 and 44 finish, run `tools/summarize_phase4_seeds.py`. Plan: `docs/phase4.md`.
 
 ## Interview log (bugs worth explaining)
 - BN with batch size 2 broke eval (0.277 -> 0.002 IoU). Fix: frozen backbone BN + GroupNorm decoder.

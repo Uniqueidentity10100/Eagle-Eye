@@ -1,7 +1,8 @@
 # Phase 4 six-camera Lift-Splat-Shoot. Same budget as Phase 3, with fp32
 # geometry and cell-center labels. The cache is a new directory so the
 # Phase 2 and Phase 3 round-raster cache stays in place.
-# data.root expands ${USER}. Override with NUSCENES_ROOT and CHECKPOINT_DIR.
+# data.root expands ${USER}. Checkpoint dir expands ${LSS_RUNS_ROOT}, default /scratch/$USER.
+# Override with NUSCENES_ROOT, LSS_RUNS_ROOT, and CHECKPOINT_DIR.
 seed: 42
 run:
   name: phase4-lss-resnet18
@@ -67,7 +68,8 @@ train:
   save_every: 1000
   log_every: 50
   log_images_every: 200
-  checkpoint_dir: /scratch/${USER}/lss-phase4
+  save_epochs: false
+  checkpoint_dir: ${LSS_RUNS_ROOT}/lss-phase4
 wandb:
   enabled: true
   project: lss-nuscenes

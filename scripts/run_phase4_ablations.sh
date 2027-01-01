@@ -17,6 +17,8 @@ NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 CONDA="${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
 PYTHON="${CONDA}/bin/python"
 TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
+LSS_RUNS_ROOT="${LSS_RUNS_ROOT:-/scratch/${USER}}"
+export LSS_RUNS_ROOT
 MAIL_USER="${LSS_MAIL_USER:-${USER}@northeastern.edu}"
 CACHE_CONFIG="configs/phase4_lss.yaml"
 GPU_SUBMIT_CAP="${LSS_MAX_GPU_SUBMIT:-8}"
@@ -94,13 +96,13 @@ run_config() {
 
 run_dir() {
   case "$1" in
-    seed43) echo "/scratch/${USER}/lss-phase4-seed43" ;;
-    seed44) echo "/scratch/${USER}/lss-phase4-seed44" ;;
-    a1) echo "/scratch/${USER}/lss-phase4-resnet18-deep" ;;
-    a2) echo "/scratch/${USER}/lss-phase4-efficientnet-b0-deep" ;;
-    b) echo "/scratch/${USER}/lss-phase4-depth-4-45" ;;
-    c) echo "/scratch/${USER}/lss-phase4-depth-1-60" ;;
-    d) echo "/scratch/${USER}/lss-phase4-image-128x352" ;;
+    seed43) echo "${LSS_RUNS_ROOT}/lss-phase4-seed43" ;;
+    seed44) echo "${LSS_RUNS_ROOT}/lss-phase4-seed44" ;;
+    a1) echo "${LSS_RUNS_ROOT}/lss-phase4-resnet18-deep" ;;
+    a2) echo "${LSS_RUNS_ROOT}/lss-phase4-efficientnet-b0-deep" ;;
+    b) echo "${LSS_RUNS_ROOT}/lss-phase4-depth-4-45" ;;
+    c) echo "${LSS_RUNS_ROOT}/lss-phase4-depth-1-60" ;;
+    d) echo "${LSS_RUNS_ROOT}/lss-phase4-image-128x352" ;;
   esac
 }
 
@@ -131,7 +133,16 @@ echo "  ${CHUNKS} chunks each, independent checkpoint dirs and jobs files"
 echo "  gpu submit cap ${GPU_SUBMIT_CAP} (MaxSubmitPU). MaxJobsPU 4 means at most 4 chunks run at once."
 echo "  gpu-short submit cap ${GPU_SHORT_SUBMIT_CAP}. Each run adds 1 eval. Collect stays on short."
 echo "  This script only submits jobs. It does not train on this node."
+echo "  Run outputs: ${LSS_RUNS_ROOT}"
 echo
+
+if [[ "${DRY_RUN}" -eq 0 ]]; then
+  # shellcheck disable=SC1091
+  source scripts/check_runs_root.sh
+  if ! check_runs_root; then
+    exit 1
+  fi
+fi
 
 if [[ "${DRY_RUN}" -eq 0 && "${LSS_SKIP_PREFLIGHT:-0}" != "1" ]]; then
   if [[ ! -f "${CACHE_CONFIG}" ]]; then
@@ -158,6 +169,7 @@ if [[ "${DRY_RUN}" -eq 0 && "${LSS_SKIP_PREFLIGHT:-0}" != "1" ]]; then
   export NUSCENES_ROOT
   export PYTHONNOUSERSITE=1
   export TORCH_HOME
+  export LSS_RUNS_ROOT
   weight_configs=()
   for name in "${SELECTED[@]}"; do
     weight_configs+=("$(run_config "${name}")")
@@ -242,7 +254,7 @@ submit_one() {
   dir="$(run_dir "${name}")"
   job="$(run_job "${name}")"
   jobs_file="outputs/slurm/phase4-${name}-jobs.txt"
-  if [[ "${dir}" == "/scratch/${USER}/lss-phase4" ]]; then
+  if [[ "${dir}" == "${LSS_RUNS_ROOT}/lss-phase4" ]]; then
     echo "Refusing to reuse the reference checkpoint dir for ${name}." >&2
     exit 1
   fi
@@ -289,7 +301,7 @@ submit_one() {
           --job-name="${job}" \
           --cpus-per-task=16 \
           --mail-user="${MAIL_USER}" \
-          --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${jobs_file}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}" \
+          --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${jobs_file}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}" \
           scripts/train_phase3.sbatch)"; then
           echo "sbatch failed for ${name} chunk ${i}. Cancelling this run's jobs from this invocation." >&2
           rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
@@ -301,7 +313,7 @@ submit_one() {
           --job-name="${job}" \
           --cpus-per-task=16 \
           --mail-user="${MAIL_USER}" \
-          --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${jobs_file}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}" \
+          --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${jobs_file}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}" \
           scripts/train_phase3.sbatch)"; then
           echo "sbatch failed for ${name} chunk ${i}. Cancelling this run's jobs from this invocation." >&2
           rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
@@ -313,7 +325,7 @@ submit_one() {
           --job-name="${job}" \
           --cpus-per-task=16 \
           --mail-user="${MAIL_USER}" \
-          --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${jobs_file}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}" \
+          --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${jobs_file}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}" \
           scripts/train_phase3.sbatch)"; then
           echo "sbatch failed for ${name} chunk ${i}. Cancelling this run's jobs from this invocation." >&2
           rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
@@ -336,7 +348,7 @@ submit_one() {
     if ! eval_id="$(sbatch_id --dependency=afterok:"${ids[${last_index}]}" \
       --job-name="${job}-eval" \
       --mail-user="${MAIL_USER}" \
-      --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${config}",CHECKPOINT="${dir}/last.pt",EVAL_JSON="${dir}/eval.json" \
+      --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}",CHECKPOINT="${dir}/last.pt",EVAL_JSON="${dir}/eval.json" \
       scripts/eval_phase3.sbatch)"; then
       echo "sbatch failed for ${name} eval. Cancelling this run's jobs from this invocation." >&2
       rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
@@ -346,7 +358,7 @@ submit_one() {
     submitted+=("${eval_id}")
     if ! collect_id="$(sbatch_id --dependency=afterok:"${eval_id}" \
       --job-name="${job}-collect" \
-      --export=ALL,LSS_EVAL_JSON="${dir}/eval.json",LSS_CONFIG="${config}" \
+      --export=ALL,LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",LSS_EVAL_JSON="${dir}/eval.json",LSS_CONFIG="${config}" \
       scripts/collect_phase3.sbatch)"; then
       echo "sbatch failed for ${name} collect. Cancelling this run's jobs from this invocation." >&2
       rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
@@ -358,7 +370,7 @@ submit_one() {
     if ! eval_id="$(sbatch_id \
       --job-name="${job}-eval" \
       --mail-user="${MAIL_USER}" \
-      --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${config}",CHECKPOINT="${dir}/last.pt",EVAL_JSON="${dir}/eval.json" \
+      --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}",CHECKPOINT="${dir}/last.pt",EVAL_JSON="${dir}/eval.json" \
       scripts/eval_phase3.sbatch)"; then
       echo "sbatch failed for ${name} eval. Cancelling this run's jobs from this invocation." >&2
       rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
@@ -368,7 +380,7 @@ submit_one() {
     submitted+=("${eval_id}")
     if ! collect_id="$(sbatch_id --dependency=afterok:"${eval_id}" \
       --job-name="${job}-collect" \
-      --export=ALL,LSS_EVAL_JSON="${dir}/eval.json",LSS_CONFIG="${config}" \
+      --export=ALL,LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",LSS_EVAL_JSON="${dir}/eval.json",LSS_CONFIG="${config}" \
       scripts/collect_phase3.sbatch)"; then
       echo "sbatch failed for ${name} collect. Cancelling this run's jobs from this invocation." >&2
       rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
@@ -387,6 +399,7 @@ LSS_JOBS=$(join_ids ${ids[@]+"${ids[@]}"})
 EVAL_LSS_JOB=${eval_id}
 COLLECT_JOB=${collect_id}
 LSS_DIR=${dir}
+LSS_RUNS_ROOT=${LSS_RUNS_ROOT}
 NUSCENES_ROOT=${NUSCENES_ROOT}
 EOF
   fi

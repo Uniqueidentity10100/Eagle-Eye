@@ -25,7 +25,8 @@ module load anaconda3/2024.06
 # shellcheck disable=SC1091
 source scripts/use_lss_python.sh
 
-export LSS_EVAL_JSON="${LSS_EVAL_JSON:-/scratch/${USER}/lss-phase3-rescore-cell/eval.json}"
+export LSS_RUNS_ROOT="${LSS_RUNS_ROOT:-/scratch/${USER}}"
+export LSS_EVAL_JSON="${LSS_EVAL_JSON:-${LSS_RUNS_ROOT}/lss-phase3-rescore-cell/eval.json}"
 export LSS_CONFIG="${LSS_CONFIG:-configs/phase3_rescore_cell.yaml}"
 mkdir -p outputs/slurm results
 

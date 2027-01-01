@@ -18,8 +18,10 @@ NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 CONDA="${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
 PYTHON="${CONDA}/bin/python"
 TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
+LSS_RUNS_ROOT="${LSS_RUNS_ROOT:-/scratch/${USER}}"
+export LSS_RUNS_ROOT
 MAIL_USER="${LSS_MAIL_USER:-${USER}@northeastern.edu}"
-LSS_DIR="/scratch/${USER}/lss-phase4"
+LSS_DIR="${LSS_RUNS_ROOT}/lss-phase4"
 LSS_CONFIG="configs/phase4_lss.yaml"
 JOBS_FILE="outputs/slurm/phase4-jobs.txt"
 
@@ -28,7 +30,14 @@ echo "  six cameras, batch 16, 35180 steps, fp32 geometry, cell-center labels"
 echo "  Queuing ${CHUNKS} chained 8-hour jobs so a walltime or cancel can resume."
 echo "  This script only submits jobs. It does not train on this node."
 echo "  Mail: ${MAIL_USER}"
+echo "  Run outputs: ${LSS_DIR}"
 echo
+
+# shellcheck disable=SC1091
+source scripts/check_runs_root.sh
+if ! check_runs_root; then
+  exit 1
+fi
 
 if [[ ! -f "${LSS_CONFIG}" ]]; then
   echo "Run this from the Eagle Eye repo root. Missing ${LSS_CONFIG}." >&2
@@ -66,6 +75,7 @@ fi
 export NUSCENES_ROOT
 export PYTHONNOUSERSITE=1
 export TORCH_HOME
+export LSS_RUNS_ROOT
 if ! bash scripts/check_pretrained_weights.sh "${LSS_CONFIG}"; then
   echo "No jobs were submitted." >&2
   exit 1
@@ -113,21 +123,21 @@ else
         --job-name=lss-phase4 \
         --cpus-per-task=16 \
         --mail-user="${MAIL_USER}" \
-        --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${JOBS_FILE}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}" \
+        --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${JOBS_FILE}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}" \
         scripts/train_phase3.sbatch)"
     elif [[ "${i}" -gt 1 ]]; then
       id="$(sbatch --parsable --dependency=afterany:"${prev}" \
         --job-name=lss-phase4 \
         --cpus-per-task=16 \
         --mail-user="${MAIL_USER}" \
-        --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${JOBS_FILE}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}" \
+        --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${JOBS_FILE}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}" \
         scripts/train_phase3.sbatch)"
     else
       id="$(sbatch --parsable \
         --job-name=lss-phase4 \
         --cpus-per-task=16 \
         --mail-user="${MAIL_USER}" \
-        --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${JOBS_FILE}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}" \
+        --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${JOBS_FILE}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}" \
         scripts/train_phase3.sbatch)"
     fi
     id="${id%%;*}"
@@ -151,6 +161,7 @@ LSS_JOBS=$(join_ids ${LSS_IDS[@]+"${LSS_IDS[@]}"})
 EVAL_LSS_JOB=${EVAL_LSS}
 COLLECT_JOB=${COLLECT_JOB}
 LSS_DIR=${LSS_DIR}
+LSS_RUNS_ROOT=${LSS_RUNS_ROOT}
 NUSCENES_ROOT=${NUSCENES_ROOT}
 EOF
 }
@@ -162,20 +173,20 @@ if [[ ${#LSS_IDS[@]} -gt 0 ]]; then
   EVAL_LSS="$(sbatch --parsable --dependency=afterok:"${LSS_IDS[${last_index}]}" \
     --job-name=lss-eval-phase4 \
     --mail-user="${MAIL_USER}" \
-    --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT="${LSS_DIR}/last.pt",EVAL_JSON="${LSS_DIR}/eval.json" \
+    --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}",CHECKPOINT="${LSS_DIR}/last.pt",EVAL_JSON="${LSS_DIR}/eval.json" \
     scripts/eval_phase3.sbatch)"
 else
   EVAL_LSS="$(sbatch --parsable \
     --job-name=lss-eval-phase4 \
     --mail-user="${MAIL_USER}" \
-    --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT="${LSS_DIR}/last.pt",EVAL_JSON="${LSS_DIR}/eval.json" \
+    --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT_DIR="${LSS_DIR}",CHECKPOINT="${LSS_DIR}/last.pt",EVAL_JSON="${LSS_DIR}/eval.json" \
     scripts/eval_phase3.sbatch)"
 fi
 EVAL_LSS="${EVAL_LSS%%;*}"
 COLLECT_JOB="$(sbatch --parsable \
   --dependency=afterok:"${EVAL_LSS}" \
   --job-name=lss-phase4-collect \
-  --export=ALL,LSS_EVAL_JSON="${LSS_DIR}/eval.json",LSS_CONFIG="${LSS_CONFIG}" \
+  --export=ALL,LSS_RUNS_ROOT="${LSS_RUNS_ROOT}",LSS_EVAL_JSON="${LSS_DIR}/eval.json",LSS_CONFIG="${LSS_CONFIG}" \
   scripts/collect_phase3.sbatch)"
 COLLECT_JOB="${COLLECT_JOB%%;*}"
 write_jobs_file

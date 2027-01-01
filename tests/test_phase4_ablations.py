@@ -264,6 +264,7 @@ def test_ablation_launcher_skips_when_gpu_or_gpu_short_budget_is_full(tmp_path):
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["LSS_SKIP_PREFLIGHT"] = "1"
+    env["LSS_RUNS_ROOT"] = str(tmp_path / "runs")
     env["LSS_TEST_GPU_JOBS"] = "7"
     env["LSS_TEST_GPU_SHORT_JOBS"] = "0"
     skipped = subprocess.run(
@@ -317,6 +318,7 @@ def test_ablation_launcher_rolls_back_a_partial_chain(tmp_path):
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["LSS_SKIP_PREFLIGHT"] = "1"
+    env["LSS_RUNS_ROOT"] = str(tmp_path / "runs")
     result = subprocess.run(
         ["bash", "scripts/run_phase4_ablations.sh", "--chunks", "2", "seed43"],
         cwd=ROOT,

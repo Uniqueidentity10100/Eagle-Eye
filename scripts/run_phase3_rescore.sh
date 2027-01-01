@@ -20,7 +20,8 @@ if [[ -z "${CHECKPOINT:-}" ]]; then
     CHECKPOINT="/scratch/${USER}/lss-phase3/last.pt"
   fi
 fi
-RESCORE_DIR="${RESCORE_DIR:-/scratch/${USER}/lss-phase3-rescore-cell}"
+LSS_RUNS_ROOT="${LSS_RUNS_ROOT:-/scratch/${USER}}"
+RESCORE_DIR="${RESCORE_DIR:-${LSS_RUNS_ROOT}/lss-phase3-rescore-cell}"
 MAIL_USER="${LSS_MAIL_USER:-${USER}@northeastern.edu}"
 
 echo "Phase 3 rescore on cell-center labels"
@@ -30,6 +31,12 @@ echo "  writes ${RESCORE_DIR}/eval.json"
 echo "  leaves /scratch/${USER}/lss-phase3/eval.json and the phase3-lss-resnet18 row in place"
 echo "  This script only submits jobs. It does not score on this node."
 echo
+
+# shellcheck disable=SC1091
+source scripts/check_runs_root.sh
+if ! check_runs_root; then
+  exit 1
+fi
 
 if [[ ! -f "${LSS_CONFIG}" ]]; then
   echo "Run this from the Eagle Eye repo root. Missing ${LSS_CONFIG}." >&2
@@ -53,6 +60,7 @@ fi
 mkdir -p outputs/slurm
 export NUSCENES_ROOT
 export PYTHONNOUSERSITE=1
+export LSS_RUNS_ROOT
 
 # shellcheck disable=SC1091
 source scripts/label_cache_check.sh
@@ -75,7 +83,7 @@ fi
 EVAL_JOB="$(sbatch --parsable \
   --job-name=lss-phase3-rescore \
   --mail-user="${MAIL_USER}" \
-  --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT="${CHECKPOINT}",RESCORE_DIR="${RESCORE_DIR}",EVAL_JSON="${RESCORE_DIR}/eval.json" \
+  --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${LSS_CONFIG}",CHECKPOINT="${CHECKPOINT}",CHECKPOINT_DIR="${RESCORE_DIR}",RESCORE_DIR="${RESCORE_DIR}",EVAL_JSON="${RESCORE_DIR}/eval.json",LSS_RUNS_ROOT="${LSS_RUNS_ROOT}" \
   scripts/rescore_phase3.sbatch)"
 EVAL_JOB="${EVAL_JOB%%;*}"
 COLLECT_JOB="$(sbatch --parsable \

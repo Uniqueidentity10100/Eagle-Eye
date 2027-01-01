@@ -37,6 +37,7 @@ module load cuda/12.1.1
 source scripts/use_lss_python.sh
 
 export NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
+export LSS_RUNS_ROOT="${LSS_RUNS_ROOT:-/scratch/${USER}}"
 export CHECKPOINT_DIR="${CHECKPOINT_DIR:-/scratch/${USER}/lss-phase3}"
 export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
 export LSS_CONFIG="${LSS_CONFIG:-configs/phase3_lss.yaml}"

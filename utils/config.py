@@ -10,10 +10,17 @@ import yaml
 from data.layout import CAMERAS
 
 
+def runs_root() -> str:
+    user = os.environ.get("USER") or "user"
+    return os.environ.get("LSS_RUNS_ROOT") or f"/scratch/{user}"
+
+
 def expand_path(text: str) -> str:
     user = os.environ.get("USER") or "user"
     scratch = os.environ.get("SCRATCH") or f"/scratch/{user}"
-    expanded = text.replace("${USER}", user).replace("$USER", user)
+    root = runs_root()
+    expanded = text.replace("${LSS_RUNS_ROOT}", root).replace("$LSS_RUNS_ROOT", root)
+    expanded = expanded.replace("${USER}", user).replace("$USER", user)
     expanded = expanded.replace("${SCRATCH}", scratch).replace("$SCRATCH", scratch)
     return os.path.expanduser(os.path.expandvars(expanded))
 

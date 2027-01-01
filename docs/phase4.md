@@ -143,11 +143,13 @@ git checkout phase-4
 bash scripts/run_phase4_full.sh
 ```
 
-Seeds and ablations, any subset, independent chains:
+Seeds and ablations, any subset, independent chains. `LSS_RUNS_ROOT`
+defaults to `/scratch/$USER`. While scratch rejects new directories,
+point new runs at home:
 
 ```bash
 bash scripts/run_phase4_ablations.sh all
-bash scripts/run_phase4_ablations.sh seed43 seed44 a1 a2 b c d
+LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh seed43 seed44 a2 c
 ```
 
 Default is 2 chunks per chain. A Phase 4 run is about 2.4 h, so two 8 h

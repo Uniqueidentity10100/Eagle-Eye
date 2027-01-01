@@ -30,6 +30,7 @@ source scripts/use_lss_python.sh
 
 export NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
+export LSS_RUNS_ROOT="${LSS_RUNS_ROOT:-/scratch/${USER}}"
 export LSS_CONFIG="${LSS_CONFIG:-configs/phase3_rescore_cell.yaml}"
 if [[ -z "${CHECKPOINT:-}" ]]; then
   if [[ -f "${HOME}/lss-results/phase3-lss-resnet18/last.pt" ]]; then
@@ -39,7 +40,8 @@ if [[ -z "${CHECKPOINT:-}" ]]; then
   fi
 fi
 export CHECKPOINT
-export RESCORE_DIR="${RESCORE_DIR:-/scratch/${USER}/lss-phase3-rescore-cell}"
+export RESCORE_DIR="${RESCORE_DIR:-${LSS_RUNS_ROOT}/lss-phase3-rescore-cell}"
+export CHECKPOINT_DIR="${CHECKPOINT_DIR:-${RESCORE_DIR}}"
 export EVAL_JSON="${EVAL_JSON:-${RESCORE_DIR}/eval.json}"
 mkdir -p "${TORCH_HOME}" outputs/slurm "${RESCORE_DIR}" "$(dirname "${EVAL_JSON}")"
 

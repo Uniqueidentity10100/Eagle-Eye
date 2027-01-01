@@ -29,8 +29,10 @@ source scripts/use_lss_python.sh
 
 export NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 export TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
+export LSS_RUNS_ROOT="${LSS_RUNS_ROOT:-/scratch/${USER}}"
 export LSS_CONFIG="${LSS_CONFIG:-configs/phase3_lss.yaml}"
 export CHECKPOINT="${CHECKPOINT:-/scratch/${USER}/lss-phase3/last.pt}"
+export CHECKPOINT_DIR="${CHECKPOINT_DIR:-$(dirname "${CHECKPOINT}")}"
 export EVAL_JSON="${EVAL_JSON:-$(dirname "${CHECKPOINT}")/eval.json}"
 mkdir -p "${TORCH_HOME}" outputs/slurm "$(dirname "${EVAL_JSON}")"
 

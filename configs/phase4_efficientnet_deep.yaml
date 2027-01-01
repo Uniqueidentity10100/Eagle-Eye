@@ -69,7 +69,8 @@ train:
   save_every: 1000
   log_every: 50
   log_images_every: 200
-  checkpoint_dir: /scratch/${USER}/lss-phase4-efficientnet-b0-deep
+  save_epochs: false
+  checkpoint_dir: ${LSS_RUNS_ROOT}/lss-phase4-efficientnet-b0-deep
 wandb:
   enabled: true
   project: lss-nuscenes
