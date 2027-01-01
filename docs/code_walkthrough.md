@@ -171,7 +171,8 @@ Ablations change one field each: EfficientNet-B0, depth 4-45 m (41 bins),
 depth 1-60 m (59 bins), or image 128×352. EfficientNet-B0 is already in
 `models/encoder.py` and reads the cached TORCH_HOME weights. The 128×352
 run reuses the cell-center BEV cache. `scripts/run_phase4_ablations.sh`
-queues any subset as independent chains. Memory and s/step for those
+queues any subset as independent 2-chunk chains, and skips a run that
+would exceed the gpu or gpu-short submit cap. Memory and s/step for those
 configs are measured by `sbatch scripts/check_phase4_ablation_memory.sbatch`.
 
 ## Phase 4 convention

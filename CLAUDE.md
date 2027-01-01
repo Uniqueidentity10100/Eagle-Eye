@@ -215,6 +215,7 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - Access ONLY through the browser: http://ood.explorer.northeastern.edu -> Clusters -> Explorer Shell Access. SSH from my Mac is not available (key auth rejected by the cluster); do not suggest SSH, scp, or rsync from the laptop.
 - You (Claude Code) cannot run commands on the cluster. Give me exact commands to paste into the browser shell, and tell me what output to expect.
 - SLURM. Partitions: `gpu` (1 GPU, 8 h max), `gpu-short` (2 h max, higher priority), `short` (CPU). H200 GPUs.
+- Per-user QoS, checked with sacctmgr and scontrol: gpu (training chunks) MaxSubmitPU 8, MaxJobsPU 4. gpu-short (evals, memory checks, profiling) MaxSubmitPU 8, MaxJobsPU 2. short (collects, cache) MaxJobsPU 50, no submit limit. User QoS `normal` has none of these GPU caps. With CHUNKS=2, four Phase 4 chains can be submitted (8 gpu jobs) and all 4 first chunks can run at once.
 - Never run heavy work on the login node. Installs and data processing go in `srun --pty bash` or sbatch jobs.
 - `/scratch/$USER` holds the dataset, conda env (`/scratch/$USER/envs/lss`), label cache, ImageNet weights (`/scratch/$USER/torch`), and checkpoints. Scratch is purged and the cluster is near storage limits: keep only what's needed, and the collect job copies results to `$HOME/lss-results/<run-name>`.
 - Code lives in `~/Eagle-Eye`.
@@ -236,12 +237,12 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - `bash scripts/report_phase3_release.sh`: prints sacct for the spare chunks and the eval start time.
 - `bash scripts/run_phase3_full.sh`: six-camera trainval chain. Calls the weight preflight before any submit. Checks all six camera directories. Queues 5 chained 8 h chunks, because 35,180 steps at about 1.1 s/step is longer than one slot and Phase 3 used every spare after two cancels.
 - `bash scripts/run_phase3_overfit.sh`: submits the 4-sample, 2000-step overfit on gpu-short.
-- `bash scripts/run_phase4_full.sh`: Phase 4 reference chain. Submits the cell-center cache array when that manifest is incomplete.
+- `bash scripts/run_phase4_full.sh`: Phase 4 reference chain. Default 2 chunks. Submits the cell-center cache array when that manifest is incomplete.
 - `bash scripts/run_phase3_rescore.sh`: gpu-short rescore of the Phase 3 checkpoint on the Phase 4 cell-center cache. Refuses to submit if that cache is incomplete.
 - `sbatch scripts/profile_loader.sbatch`: times the six-camera loader on gpu-short.
 - `sbatch scripts/profile_train_step.sbatch`: times one training step on gpu-short, data loading excluded.
 - `sbatch scripts/throughput_phase4.sbatch`: times about 300 real Phase 4 steps before `9c45dbc` and after the cheap-metrics change. Throwaway dirs only.
-- `bash scripts/run_phase4_ablations.sh all`: queues seed 43, seed 44, and ablations a-d as independent 5-chunk chains. A subset such as `seed43 a d` is allowed.
+- `bash scripts/run_phase4_ablations.sh all`: queues seed 43, seed 44, and ablations a-d as independent chains. Default 2 chunks (`CHUNKS` or `--chunks`). Skips a run if gpu jobs + CHUNKS would exceed 8, or gpu-short jobs + 1 eval would exceed 8. Prints submitted and skipped runs and the resubmit command.
 - `sbatch scripts/check_phase4_ablation_memory.sbatch`: batch-16 peak memory and a short steady step for the reference and ablations a-d. Does not train.
 
 ## Next steps (where we are now)

@@ -11,8 +11,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Same budget as Phase 3: about 1.1 s/step, about 10.7 h, five 8 h slots.
-CHUNKS=5
+# Phase 4 is about 0.24 s/step, about 2.4 h. Two 8 h slots are enough.
+# CHUNKS=5 remains available for a long run: CHUNKS=5 bash scripts/run_phase4_full.sh
+CHUNKS="${CHUNKS:-2}"
 NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 CONDA="${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
 PYTHON="${CONDA}/bin/python"

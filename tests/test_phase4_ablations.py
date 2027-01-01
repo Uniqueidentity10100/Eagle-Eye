@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -119,7 +120,8 @@ def test_ablation_launcher_parses_a_subset_and_prints_job_ids_without_submitting
     assert "lss-phase4-seed43" in script
     assert "run_label_cache_check" in script
     assert "check_pretrained_weights.sh" in script
-    assert "CHUNKS=5" in script
+    assert 'CHUNKS="${CHUNKS:-2}"' in script
+    assert script.splitlines()[14] == 'CHUNKS="${CHUNKS:-2}"'
     subprocess.check_call(["bash", "-n", "scripts/run_phase4_ablations.sh"], cwd=ROOT)
     bad = subprocess.run(
         ["bash", "scripts/run_phase4_ablations.sh", "--dry-run", "nope"],
@@ -139,7 +141,16 @@ def test_ablation_launcher_parses_a_subset_and_prints_job_ids_without_submitting
     assert "run seed43" in text
     assert "run a" in text
     assert "DRY-seed43-chunk-1" in text
-    assert "DRY-seed43-chunk-5" in text
+    assert "DRY-seed43-chunk-2" in text
+    assert "DRY-seed43-chunk-3" not in text
+    five = subprocess.run(
+        ["bash", "scripts/run_phase4_ablations.sh", "--dry-run", "--chunks", "5", "seed43"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "DRY-seed43-chunk-5" in five.stdout
     assert "DRY-a-eval" in text
     assert "DRY-a-collect" in text
     assert "lss-phase4-seed43" in text
@@ -203,6 +214,144 @@ def test_seed_summary_reads_fixture_rows_and_refuses_missing_seeds(tmp_path):
     )
     assert "vehicle@0.5" in printed.stdout
     assert "0.2700" in printed.stdout
+
+
+def _write_exec(path: Path, body: str) -> None:
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | 0o111)
+
+
+def test_ablation_launcher_skips_when_gpu_or_gpu_short_budget_is_full(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "slurm.log"
+    _write_exec(
+        bin_dir / "squeue",
+        "#!/bin/bash\n"
+        "part=gpu\n"
+        "while [[ $# -gt 0 ]]; do\n"
+        "  if [[ \"$1\" == \"-p\" ]]; then part=\"$2\"; shift; fi\n"
+        "  shift\n"
+        "done\n"
+        "count=0\n"
+        "if [[ \"${part}\" == \"gpu\" ]]; then count=\"${LSS_TEST_GPU_JOBS:-0}\"; fi\n"
+        "if [[ \"${part}\" == \"gpu-short\" ]]; then count=\"${LSS_TEST_GPU_SHORT_JOBS:-0}\"; fi\n"
+        "i=0\n"
+        "while [[ \"${i}\" -lt \"${count}\" ]]; do echo job; i=$((i + 1)); done\n",
+    )
+    _write_exec(
+        bin_dir / "sbatch",
+        f'#!/bin/bash\nprintf "sbatch %s\\n" "$*" >> "{log}"\necho 9001\n',
+    )
+    _write_exec(bin_dir / "scancel", f'#!/bin/bash\nprintf "scancel %s\\n" "$*" >> "{log}"\n')
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["LSS_SKIP_PREFLIGHT"] = "1"
+    env["LSS_TEST_GPU_JOBS"] = "7"
+    env["LSS_TEST_GPU_SHORT_JOBS"] = "0"
+    skipped = subprocess.run(
+        ["bash", "scripts/run_phase4_ablations.sh", "seed43", "seed44"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    text = skipped.stdout + skipped.stderr
+    assert "Skipping seed43" in text
+    assert "gpu submit cap" in text
+    assert "Skipped for the gpu submit cap: seed43 seed44" in text
+    assert "bash scripts/run_phase4_ablations.sh --chunks 2 seed43 seed44" in text
+    assert not log.exists() or "sbatch" not in log.read_text()
+
+    env["LSS_TEST_GPU_JOBS"] = "0"
+    env["LSS_TEST_GPU_SHORT_JOBS"] = "8"
+    short_skip = subprocess.run(
+        ["bash", "scripts/run_phase4_ablations.sh", "a"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    short_text = short_skip.stdout + short_skip.stderr
+    assert "gpu-short submit cap" in short_text
+    assert "Skipped for the gpu submit cap: a" in short_text
+
+
+def test_ablation_launcher_rolls_back_a_partial_chain(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "slurm.log"
+    counter = tmp_path / "count"
+    counter.write_text("0\n")
+    _write_exec(bin_dir / "squeue", "#!/bin/bash\nexit 0\n")
+    _write_exec(
+        bin_dir / "sbatch",
+        "#!/bin/bash\n"
+        f'printf "sbatch %s\\n" "$*" >> "{log}"\n'
+        f'n=$(cat "{counter}")\n'
+        "n=$((n + 1))\n"
+        f'echo "${{n}}" > "{counter}"\n'
+        'if [[ "${n}" -eq 3 ]]; then echo "sbatch failed" >&2; exit 1; fi\n'
+        'echo "$((8000 + n))"\n',
+    )
+    _write_exec(bin_dir / "scancel", f'#!/bin/bash\nprintf "scancel %s\\n" "$*" >> "{log}"\n')
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["LSS_SKIP_PREFLIGHT"] = "1"
+    result = subprocess.run(
+        ["bash", "scripts/run_phase4_ablations.sh", "--chunks", "2", "seed43"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    text = result.stdout + result.stderr
+    assert "Cancelling this run's jobs" in text
+    logged = log.read_text()
+    assert "scancel 8001" in logged
+    assert "scancel 8002" in logged
+    jobs = ROOT / "outputs" / "slurm" / "phase4-seed43-jobs.txt"
+    assert not jobs.exists()
+
+
+def test_release_eval_accepts_a_jobs_file_with_no_eval_id(tmp_path):
+    ckpt = tmp_path / "lss"
+    ckpt.mkdir()
+    (ckpt / "DONE").write_text("ok\n")
+    jobs = tmp_path / "phase4-seed44-jobs.txt"
+    jobs.write_text(
+        "\n".join(
+            [
+                "LSS_JOBS=401,402",
+                "EVAL_LSS_JOB=",
+                f"LSS_DIR={ckpt}",
+                "",
+            ]
+        )
+    )
+    log = tmp_path / "slurm.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_exec(bin_dir / "scontrol", f'#!/bin/bash\nprintf "scontrol %s\\n" "$*" >> "{log}"\n')
+    _write_exec(bin_dir / "scancel", f'#!/bin/bash\nprintf "scancel %s\\n" "$*" >> "{log}"\n')
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    result = subprocess.run(
+        ["bash", "scripts/phase2_release_eval.sh", str(jobs), str(ckpt), "401"],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "No eval job id" in result.stdout
+    text = log.read_text() if log.exists() else ""
+    assert "scontrol" not in text
+    assert "scancel 402" in text
 
 
 def test_memory_check_job_is_gpu_short_and_does_not_train():

@@ -115,6 +115,16 @@ bash scripts/run_phase4_ablations.sh all
 bash scripts/run_phase4_ablations.sh seed43 seed44 a b c d
 ```
 
+Default is 2 chunks per chain. A Phase 4 run is about 2.4 h, so two 8 h
+slots are enough. `CHUNKS=5` or `--chunks 5` is still available for a long
+run. Explorer QoS: gpu MaxSubmitPU 8 and MaxJobsPU 4; gpu-short
+MaxSubmitPU 8 and MaxJobsPU 2; short MaxJobsPU 50 and no submit limit.
+The launcher counts `squeue -h -u $USER -p gpu` and `-p gpu-short`. It
+skips a run if gpu jobs + CHUNKS would exceed 8, or gpu-short jobs + 1
+eval would exceed 8. Collect and cache stay on short and do not count.
+A failed sbatch cancels that run's jobs from this invocation. The end of
+the log lists submitted runs, skipped runs, and the resubmit command.
+
 Do not overwrite `/scratch/$USER/lss-bev-cache`.
 
 Phase 3 rescore, after that cache is complete:

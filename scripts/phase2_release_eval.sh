@@ -72,6 +72,8 @@ if [[ -n "${eval_id}" ]]; then
     echo "Could not retarget eval ${eval_id} onto chunk ${job_id}. Leaving spare chunks in place so the original afterok dependency can still fire." >&2
   fi
 else
+  # A partial jobs file can name the chunks and leave EVAL_LSS_JOB empty.
+  # That is not a training failure. Spare chunks can still be cancelled.
   echo "No eval job id for ${run} in ${jobs_file}."
   updated=1
 fi

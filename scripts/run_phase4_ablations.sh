@@ -1,34 +1,41 @@
 #!/bin/bash
-# Submit any subset of the Phase 4 seed and ablation chains from an Explorer
-# login node. Each selected run is independent: its own checkpoint dir, jobs
-# file, eval, and collect. This script only checks files and calls sbatch.
-#
+# Submit Phase 4 seed and ablation chains. Independent dirs and jobs files.
 #   bash scripts/run_phase4_ablations.sh all
-#   bash scripts/run_phase4_ablations.sh seed43 seed44 a b c d
+#   bash scripts/run_phase4_ablations.sh --chunks 2 seed43 a
 #   bash scripts/run_phase4_ablations.sh --dry-run seed43 a
-#
-# --dry-run prints the plan and job-id placeholders. It does not call sbatch.
+# Default 2 chunks: Phase 4 is about 2.4 h. gpu MaxSubmitPU 8 MaxJobsPU 4.
+# gpu-short MaxSubmitPU 8 MaxJobsPU 2. short MaxJobsPU 50, no submit limit.
+# Dry-run does not call sbatch or squeue.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CHUNKS=5
+# CHUNKS stays configurable. Phase 4 defaults to 2.
+# A long run can still pass CHUNKS=5 or --chunks 5.
+CHUNKS="${CHUNKS:-2}"
 NUSCENES_ROOT="${NUSCENES_ROOT:-/scratch/${USER}/nuscenes}"
 CONDA="${CONDA_PREFIX_LSS:-/scratch/${USER}/envs/lss}"
 PYTHON="${CONDA}/bin/python"
 TORCH_HOME="${TORCH_HOME:-/scratch/${USER}/torch}"
 MAIL_USER="${LSS_MAIL_USER:-${USER}@northeastern.edu}"
 CACHE_CONFIG="configs/phase4_lss.yaml"
+GPU_SUBMIT_CAP="${LSS_MAX_GPU_SUBMIT:-8}"
+GPU_SHORT_SUBMIT_CAP="${LSS_MAX_GPU_SHORT_SUBMIT:-8}"
 DRY_RUN=0
 SELECTED=()
 
 usage() {
-  echo "Usage: bash scripts/run_phase4_ablations.sh [--dry-run] [all|seed43|seed44|a|b|c|d ...]" >&2
+  echo "Usage: bash scripts/run_phase4_ablations.sh [--dry-run] [--chunks N] [all|seed43|seed44|a|b|c|d ...]" >&2
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
+    --chunks)
+      shift
+      CHUNKS="${1:-}"
+      ;;
+    --chunks=*) CHUNKS="${1#*=}" ;;
     -h|--help) usage; exit 0 ;;
     all) SELECTED+=(seed43 seed44 a b c d) ;;
     seed43|seed44|a|b|c|d) SELECTED+=("$1") ;;
@@ -45,8 +52,19 @@ if [[ ${#SELECTED[@]} -eq 0 ]]; then
   usage
   exit 1
 fi
+if ! [[ "${CHUNKS}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "CHUNKS must be a positive integer, got '${CHUNKS}'." >&2
+  exit 1
+fi
+if ! [[ "${GPU_SUBMIT_CAP}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "LSS_MAX_GPU_SUBMIT must be a positive integer, got '${GPU_SUBMIT_CAP}'." >&2
+  exit 1
+fi
+if ! [[ "${GPU_SHORT_SUBMIT_CAP}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "LSS_MAX_GPU_SHORT_SUBMIT must be a positive integer, got '${GPU_SHORT_SUBMIT_CAP}'." >&2
+  exit 1
+fi
 
-# Deduplicate while keeping order.
 UNIQ=()
 for name in "${SELECTED[@]}"; do
   seen=0
@@ -95,13 +113,24 @@ run_job() {
   esac
 }
 
+partition_job_count() {
+  local partition="$1"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo 0
+    return 0
+  fi
+  squeue -h -u "${USER}" -p "${partition}" | wc -l | tr -d ' '
+}
+
 echo "Phase 4 seed and ablation chains"
 echo "  selected: ${SELECTED[*]}"
 echo "  ${CHUNKS} chunks each, independent checkpoint dirs and jobs files"
+echo "  gpu submit cap ${GPU_SUBMIT_CAP} (MaxSubmitPU). MaxJobsPU 4 means at most 4 chunks run at once."
+echo "  gpu-short submit cap ${GPU_SHORT_SUBMIT_CAP}. Each run adds 1 eval. Collect stays on short."
 echo "  This script only submits jobs. It does not train on this node."
 echo
 
-if [[ "${DRY_RUN}" -eq 0 ]]; then
+if [[ "${DRY_RUN}" -eq 0 && "${LSS_SKIP_PREFLIGHT:-0}" != "1" ]]; then
   if [[ ! -f "${CACHE_CONFIG}" ]]; then
     echo "Run this from the Eagle Eye repo root. Missing ${CACHE_CONFIG}." >&2
     exit 1
@@ -140,8 +169,11 @@ if [[ "${DRY_RUN}" -eq 0 ]]; then
   run_label_cache_check "${PYTHON}" "${CACHE_CONFIG}"
   cache_rc=$?
   set -e
+elif [[ "${DRY_RUN}" -eq 1 ]]; then
+  cache_rc=0
 else
   cache_rc=0
+  mkdir -p outputs/slurm
 fi
 
 CACHE_JOB=""
@@ -172,6 +204,34 @@ join_ids() {
   printf '%s' "$*"
 }
 
+SUBMITTED_RUNS=()
+SKIPPED_RUNS=()
+FAILED_RUNS=()
+
+rollback_run() {
+  local jobs_file="$1"
+  shift
+  local id
+  for id in "$@"; do
+    if [[ -n "${id}" ]]; then
+      scancel "${id}" || true
+    fi
+  done
+  rm -f "${jobs_file}"
+}
+
+sbatch_id() {
+  local out=""
+  set +e
+  out="$(sbatch --parsable "$@")"
+  local rc=$?
+  set -e
+  if [[ "${rc}" -ne 0 || -z "${out}" ]]; then
+    return 1
+  fi
+  printf '%s\n' "${out%%;*}"
+}
+
 submit_one() {
   local name="$1"
   local config dir job jobs_file
@@ -186,45 +246,80 @@ submit_one() {
   if [[ "${DRY_RUN}" -eq 0 && -f "${dir}/STOP" ]]; then
     echo "Found ${dir}/STOP from a failed job. Remove it before relaunch:" >&2
     echo "  rm ${dir}/STOP" >&2
-    echo "No further jobs were submitted for ${name}." >&2
-    return 1
+    echo "Skipping ${name}." >&2
+    FAILED_RUNS+=("${name}")
+    return 0
+  fi
+
+  local train=1
+  if [[ "${DRY_RUN}" -eq 0 && -f "${dir}/DONE" ]]; then
+    train=0
+    echo "Run ${name} already has ${dir}/DONE. Not submitting training."
+  fi
+
+  if [[ "${DRY_RUN}" -eq 0 ]]; then
+    local gpu_now short_now
+    gpu_now="$(partition_job_count gpu)"
+    short_now="$(partition_job_count gpu-short)"
+    if [[ "${train}" -eq 1 ]] && (( gpu_now + CHUNKS > GPU_SUBMIT_CAP )); then
+      echo "Skipping ${name}: ${gpu_now} gpu jobs already queued, and ${CHUNKS} more chunks would exceed the gpu submit cap of ${GPU_SUBMIT_CAP}."
+      SKIPPED_RUNS+=("${name}")
+      return 0
+    fi
+    if (( short_now + 1 > GPU_SHORT_SUBMIT_CAP )); then
+      echo "Skipping ${name}: ${short_now} gpu-short jobs already queued, and 1 eval would exceed the gpu-short submit cap of ${GPU_SHORT_SUBMIT_CAP}."
+      SKIPPED_RUNS+=("${name}")
+      return 0
+    fi
   fi
 
   local ids=()
+  local submitted=()
   local prev=""
   local i id
-  if [[ "${DRY_RUN}" -eq 0 && -f "${dir}/DONE" ]]; then
-    echo "Run ${name} already has ${dir}/DONE. Not submitting training."
-  else
+  if [[ "${train}" -eq 1 ]]; then
     for ((i = 1; i <= CHUNKS; i++)); do
       if [[ "${DRY_RUN}" -eq 1 ]]; then
         id="DRY-${name}-chunk-${i}"
       elif [[ "${i}" -eq 1 && -n "${first_dep}" ]]; then
-        id="$(sbatch --parsable --dependency="${first_dep}" \
+        if ! id="$(sbatch_id --dependency="${first_dep}" \
           --job-name="${job}" \
           --cpus-per-task=16 \
           --mail-user="${MAIL_USER}" \
           --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${jobs_file}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}" \
-          scripts/train_phase3.sbatch)"
-        id="${id%%;*}"
+          scripts/train_phase3.sbatch)"; then
+          echo "sbatch failed for ${name} chunk ${i}. Cancelling this run's jobs from this invocation." >&2
+          rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
+          FAILED_RUNS+=("${name}")
+          return 0
+        fi
       elif [[ "${i}" -gt 1 ]]; then
-        id="$(sbatch --parsable --dependency=afterany:"${prev}" \
+        if ! id="$(sbatch_id --dependency=afterany:"${prev}" \
           --job-name="${job}" \
           --cpus-per-task=16 \
           --mail-user="${MAIL_USER}" \
           --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${jobs_file}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}" \
-          scripts/train_phase3.sbatch)"
-        id="${id%%;*}"
+          scripts/train_phase3.sbatch)"; then
+          echo "sbatch failed for ${name} chunk ${i}. Cancelling this run's jobs from this invocation." >&2
+          rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
+          FAILED_RUNS+=("${name}")
+          return 0
+        fi
       else
-        id="$(sbatch --parsable \
+        if ! id="$(sbatch_id \
           --job-name="${job}" \
           --cpus-per-task=16 \
           --mail-user="${MAIL_USER}" \
           --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",PHASE3_EXTERNAL_CHAIN=1,PHASE3_JOBS_FILE="${jobs_file}",LSS_CONFIG="${config}",CHECKPOINT_DIR="${dir}" \
-          scripts/train_phase3.sbatch)"
-        id="${id%%;*}"
+          scripts/train_phase3.sbatch)"; then
+          echo "sbatch failed for ${name} chunk ${i}. Cancelling this run's jobs from this invocation." >&2
+          rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
+          FAILED_RUNS+=("${name}")
+          return 0
+        fi
       fi
       ids+=("${id}")
+      submitted+=("${id}")
       prev="${id}"
     done
   fi
@@ -235,29 +330,49 @@ submit_one() {
     collect_id="DRY-${name}-collect"
   elif [[ ${#ids[@]} -gt 0 ]]; then
     local last_index=$(( ${#ids[@]} - 1 ))
-    eval_id="$(sbatch --parsable --dependency=afterok:"${ids[${last_index}]}" \
+    if ! eval_id="$(sbatch_id --dependency=afterok:"${ids[${last_index}]}" \
       --job-name="${job}-eval" \
       --mail-user="${MAIL_USER}" \
       --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${config}",CHECKPOINT="${dir}/last.pt",EVAL_JSON="${dir}/eval.json" \
-      scripts/eval_phase3.sbatch)"
-    eval_id="${eval_id%%;*}"
-    collect_id="$(sbatch --parsable --dependency=afterok:"${eval_id}" \
+      scripts/eval_phase3.sbatch)"; then
+      echo "sbatch failed for ${name} eval. Cancelling this run's jobs from this invocation." >&2
+      rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
+      FAILED_RUNS+=("${name}")
+      return 0
+    fi
+    submitted+=("${eval_id}")
+    if ! collect_id="$(sbatch_id --dependency=afterok:"${eval_id}" \
       --job-name="${job}-collect" \
       --export=ALL,LSS_EVAL_JSON="${dir}/eval.json",LSS_CONFIG="${config}" \
-      scripts/collect_phase3.sbatch)"
-    collect_id="${collect_id%%;*}"
+      scripts/collect_phase3.sbatch)"; then
+      echo "sbatch failed for ${name} collect. Cancelling this run's jobs from this invocation." >&2
+      rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
+      FAILED_RUNS+=("${name}")
+      return 0
+    fi
+    submitted+=("${collect_id}")
   else
-    eval_id="$(sbatch --parsable \
+    if ! eval_id="$(sbatch_id \
       --job-name="${job}-eval" \
       --mail-user="${MAIL_USER}" \
       --export=ALL,NUSCENES_ROOT="${NUSCENES_ROOT}",LSS_CONFIG="${config}",CHECKPOINT="${dir}/last.pt",EVAL_JSON="${dir}/eval.json" \
-      scripts/eval_phase3.sbatch)"
-    eval_id="${eval_id%%;*}"
-    collect_id="$(sbatch --parsable --dependency=afterok:"${eval_id}" \
+      scripts/eval_phase3.sbatch)"; then
+      echo "sbatch failed for ${name} eval. Cancelling this run's jobs from this invocation." >&2
+      rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
+      FAILED_RUNS+=("${name}")
+      return 0
+    fi
+    submitted+=("${eval_id}")
+    if ! collect_id="$(sbatch_id --dependency=afterok:"${eval_id}" \
       --job-name="${job}-collect" \
       --export=ALL,LSS_EVAL_JSON="${dir}/eval.json",LSS_CONFIG="${config}" \
-      scripts/collect_phase3.sbatch)"
-    collect_id="${collect_id%%;*}"
+      scripts/collect_phase3.sbatch)"; then
+      echo "sbatch failed for ${name} collect. Cancelling this run's jobs from this invocation." >&2
+      rollback_run "${jobs_file}" "${submitted[@]+"${submitted[@]}"}"
+      FAILED_RUNS+=("${name}")
+      return 0
+    fi
+    submitted+=("${collect_id}")
   fi
 
   if [[ "${DRY_RUN}" -eq 0 ]]; then
@@ -284,6 +399,7 @@ EOF
   fi
   echo "  eval       ${eval_id}"
   echo "  collect    ${collect_id}"
+  SUBMITTED_RUNS+=("${name}")
 }
 
 if [[ -n "${CACHE_JOB}" ]]; then
@@ -296,6 +412,21 @@ done
 
 echo
 echo "Each chain cancels only its own spare chunks. Job ids are printed above."
+if [[ ${#SUBMITTED_RUNS[@]} -gt 0 ]]; then
+  echo "Submitted: ${SUBMITTED_RUNS[*]}"
+else
+  echo "Submitted: none"
+fi
+if [[ ${#SKIPPED_RUNS[@]} -gt 0 ]]; then
+  echo "Skipped for the gpu submit cap: ${SKIPPED_RUNS[*]}"
+  echo "Resubmit after other gpu jobs finish:"
+  echo "  bash scripts/run_phase4_ablations.sh --chunks ${CHUNKS} ${SKIPPED_RUNS[*]}"
+else
+  echo "Skipped for the gpu submit cap: none"
+fi
+if [[ ${#FAILED_RUNS[@]} -gt 0 ]]; then
+  echo "Failed and rolled back: ${FAILED_RUNS[*]}"
+fi
 if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "Dry run: no jobs were submitted."
 fi
