@@ -133,6 +133,9 @@ done
 set -e
 trap - TERM INT
 
+# Peak memory for this chunk. cgroup peak counts the job once. MaxRSS does not.
+bash scripts/log_cgroup_memory.sh || true
+
 if [[ -f "${CHECKPOINT_DIR}/DONE" ]]; then
   echo "Reached the configured step count."
   if [[ -n "${CHAIN_JOB}" ]]; then

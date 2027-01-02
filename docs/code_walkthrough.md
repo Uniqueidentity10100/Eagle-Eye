@@ -200,6 +200,12 @@ neck uses GroupNorm, matching the BEV decoder. Both deep names load the
 same cached files as the truncated names. Built LSS parameter counts:
 a1 13,478,510, a2 5,579,722.
 
+The loader builds a compact per-sample index in the main process: image
+paths, camera calibration, ego poses, and label-cache paths. Workers
+read that index and drop the NuScenes object. `__getitem__` uses the
+index. `getitem_from_devkit` is the reference path for the fixed-batch
+check in `tools/check_compact_index.py`.
+
 The 128×352 run reuses the cell-center BEV cache.
 `scripts/run_phase4_ablations.sh` queues seed43, seed44, a1, a2, b, c,
 d, e, and f as independent 2-chunk chains, and skips a run that would

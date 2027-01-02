@@ -289,9 +289,30 @@ Phase 2/3 IoU is measured against labels with a half-cell rasterization offset, 
 - `sbatch scripts/check_phase4_ablation_memory.sbatch`: batch-16 peak memory and a short steady step for the reference and ablations a1, a2, b, c, d. Does not train.
 - `sbatch scripts/check_phase4_deep_memory.sbatch`: the same gpu-short memory check for a1 and a2 only. Does not train.
 
+## Phase 4 host memory
+Phase 4 training jobs request 64 GB. MaxRSS reported by the user for this morning's runs: seed43 61.8 GB (near the limit), seed44 34.4 GB, a2 33.4 GB, c 33.5 GB. MaxRSS over-counts shared pages. The likely cause is 8 DataLoader workers each holding a copy of the nuScenes metadata, with copy-on-write growth after fork. This machine has no Explorer cgroup and no trainval set, so no new peak was measured here.
+
+Plan, for future pulls only. Queued jobs keep the code they were submitted with.
+- Each chunk now logs the job cgroup peak at the end: `memory.peak` when that file exists, else `memory.max_usage_in_bytes`, and a line saying when neither is present. MaxRSS is printed beside it. Script: `scripts/log_cgroup_memory.sh`, called from `scripts/train_phase3.sbatch`.
+- The main process builds a compact per-sample index (image paths, calibration, ego poses, label-cache paths). Workers read that index and drop the NuScenes object. Sample order, split membership, augmentation, and RNG stay the same. Cache misses still rasterize in the main process; a worker with no cache file raises instead of opening the devkit.
+- Mini fixed-batch equality ran on this Mac against v1.0-mini. Trainval is not on this machine. The trainval check still needs Explorer:
+
+```bash
+/scratch/$USER/envs/lss/bin/python tools/check_compact_index.py --config configs/phase4_lss.yaml --root /scratch/$USER/nuscenes --cache-dir /scratch/$USER/lss-bev-cache-cell --split val --index 0
+```
+
+- Phase 4 chunk `--mem` stays 64G. d4053 was reported with 6 free H200s and 0 memory left, and d4052 with 1 free H200 and about 36 GB. Lower the default to 48G only after a future chunk logs a cgroup peak comfortably under 48G. No such measurement exists yet.
+
+After a future chunk finishes, from `~/Eagle-Eye`:
+
+```bash
+grep -E 'cgroup|MaxRSS' outputs/slurm/*-<jobid>.out
+```
+
 ## Next steps (where we are now)
 1. Seeds 43 and 44, a2, and depth 1-60 m are recorded above. a1, b, and d are still running. Do not invent those scores.
 2. Launch e now: `LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh e`. With CHUNKS=2, one chain uses 2 gpu submit slots. Launch f when two more gpu submit slots are free, or launch e and f together if four slots are free: `LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh e f`. Plan: `docs/phase4.md`.
+3. Future chunks log cgroup peak memory. Keep `--mem=64G` until a measured peak is comfortably under 48G.
 
 ## Interview log (bugs worth explaining)
 - BN with batch size 2 broke eval (0.277 -> 0.002 IoU). Fix: frozen backbone BN + GroupNorm decoder.

@@ -207,6 +207,20 @@ free:
 LSS_RUNS_ROOT=$HOME/lss-runs bash scripts/run_phase4_ablations.sh e f
 ```
 
+Host memory: training chunks still request `--mem=64G`. Reported MaxRSS
+for this morning's runs was seed43 61.8 GB, seed44 34.4 GB, a2 33.4 GB,
+c 33.5 GB. MaxRSS over-counts shared pages. Future chunks log the cgroup
+peak (`memory.peak`, else `memory.max_usage_in_bytes`) at the end of
+`scripts/train_phase3.sbatch`. The loader now builds a compact sample
+index in the main process so workers do not keep the NuScenes object.
+Do not drop `--mem` to 48G until a logged cgroup peak is comfortably
+under 48G. Trainval fixed-batch check, on a compute node after the
+cache is present:
+
+```bash
+/scratch/$USER/envs/lss/bin/python tools/check_compact_index.py --config configs/phase4_lss.yaml --root /scratch/$USER/nuscenes --cache-dir /scratch/$USER/lss-bev-cache-cell --split val --index 0
+```
+
 Default is 2 chunks per chain. A Phase 4 run is about 2.4 h, so two 8 h
 slots are enough. `CHUNKS=5` or `--chunks 5` is still available for a long
 run. Explorer QoS: gpu MaxSubmitPU 8 and MaxJobsPU 4; gpu-short

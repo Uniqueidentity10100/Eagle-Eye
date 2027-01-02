@@ -29,6 +29,7 @@ from data.geometry import (
     transform_points,
 )
 from data.layout import CAMERAS, MAP_LOCATIONS, require_metadata
+from data.sample_index import SampleIndex, build_sample_index
 from data.targets import VEHICLE_CATEGORIES, annotation_kept
 
 log = logging.getLogger(__name__)
@@ -123,8 +124,29 @@ class NuScenesBEVDataset(Dataset):
             raise RuntimeError(f"nuScenes log locations are not in the map expansion: {unknown}")
         self._require_maps(locations)
         self._maps: dict = {}
+        # Built once in this process. Workers read the index and drop nusc.
+        self.sample_index: SampleIndex = build_sample_index(
+            self.nusc,
+            self.tokens,
+            self.cameras,
+            self.cache_dir,
+            self.version,
+            self.split,
+        )
         if self.cache_dir and self.vehicle_categories is not None and self.min_visibility is not None:
             assert_meta(self.cache_dir, self._spec())
+
+    def release_devkit(self) -> None:
+        """Drop the NuScenes tables. The compact index stays."""
+        self.nusc = None
+        self._maps = {}
+
+    def __getstate__(self) -> dict:
+        # Spawn pickles the dataset into each worker. Do not send NuScenes.
+        state = self.__dict__.copy()
+        state["nusc"] = None
+        state["_maps"] = {}
+        return state
 
     def _require_maps(self, locations: set[str]) -> None:
         missing = []
@@ -322,7 +344,56 @@ class NuScenesBEVDataset(Dataset):
             self._cache_miss_warned = True
         return target
 
-    def __getitem__(self, index: int) -> dict:
+    def _assemble_sample(
+        self,
+        index: int,
+        image_paths: list[str] | tuple[str, ...],
+        raw_intrinsics: list[np.ndarray],
+        extrinsics_in: list[np.ndarray],
+        token: str,
+        scene_description: str,
+        location: str,
+        lidar_global_from_ego: np.ndarray,
+    ) -> dict:
+        images = []
+        intrinsics = []
+        extrinsics = []
+        for camera_index, _camera in enumerate(self.cameras):
+            image, intrinsic = self._load_image(image_paths[camera_index], raw_intrinsics[camera_index])
+            image_t = torch.from_numpy(image)
+            if self.split == "train":
+                image_t, intrinsic = augment_camera(image_t, intrinsic, self.augment)
+            images.append(image_t.numpy())
+            intrinsics.append(np.asarray(intrinsic, dtype=np.float32))
+            extrinsics.append(np.asarray(extrinsics_in[camera_index], dtype=np.float32))
+
+        cached = self._cached_target(token)
+        if cached is None:
+            if self.nusc is None:
+                raise RuntimeError(
+                    f"BEV cache miss for {token} and this process has no NuScenes object. "
+                    "Workers read the compact index only. Build the label cache before training."
+                )
+            sample = self.nusc.get("sample", token)
+            ego_from_global = np.linalg.inv(lidar_global_from_ego)
+            vehicles = self._vehicle_polygons(sample, ego_from_global)
+            exteriors, holes = self._drivable_polygons(location, lidar_global_from_ego[:3, 3], ego_from_global)
+            target = rasterize_bev(vehicles, exteriors, holes, self.x_bound, self.y_bound, raster=self.raster)
+        else:
+            target = cached
+        return {
+            "images": torch.from_numpy(np.stack(images, axis=0)),
+            "intrinsics": torch.from_numpy(np.stack(intrinsics, axis=0)),
+            "extrinsics": torch.from_numpy(np.stack(extrinsics, axis=0)),
+            "target": torch.from_numpy(np.asarray(target, dtype=np.float32)),
+            "sample_token": token,
+            "scene_description": scene_description,
+        }
+
+    def getitem_from_devkit(self, index: int) -> dict:
+        """Reference sample from the NuScenes tables. Training uses the compact index."""
+        if self.nusc is None:
+            raise RuntimeError("getitem_from_devkit needs the NuScenes object in this process")
         if index < 0 or index >= len(self.tokens):
             raise IndexError(f"sample index {index} outside 0..{len(self.tokens) - 1}")
         sample = self.nusc.get("sample", self.tokens[index])
@@ -331,10 +402,8 @@ class NuScenesBEVDataset(Dataset):
         lidar_sd = self.nusc.get("sample_data", sample["data"]["LIDAR_TOP"])
         lidar_pose = self.nusc.get("ego_pose", lidar_sd["ego_pose_token"])
         global_from_ego = pose_to_matrix(lidar_pose["translation"], lidar_pose["rotation"])
-        ego_from_global = np.linalg.inv(global_from_ego)
-
-        images = []
-        intrinsics = []
+        image_paths = []
+        raw_intrinsics = []
         extrinsics = []
         for camera in self.cameras:
             if camera not in sample["data"]:
@@ -344,37 +413,50 @@ class NuScenesBEVDataset(Dataset):
             ego_pose = self.nusc.get("ego_pose", sd["ego_pose_token"])
             if calibrated["camera_intrinsic"] is None:
                 raise ValueError(f"{camera} sample_data {sd['token']} has no camera_intrinsic")
-            image, intrinsic = self._load_image(
-                self.nusc.get_sample_data_path(sd["token"]),
-                np.asarray(calibrated["camera_intrinsic"], dtype=np.float64),
-            )
+            image_paths.append(self.nusc.get_sample_data_path(sd["token"]))
+            raw_intrinsics.append(np.asarray(calibrated["camera_intrinsic"], dtype=np.float64))
             ego_from_sensor = pose_to_matrix(calibrated["translation"], calibrated["rotation"])
             global_from_ego_cam = pose_to_matrix(ego_pose["translation"], ego_pose["rotation"])
-            extrinsic = reference_ego_from_sensor(ego_from_sensor, global_from_ego_cam, global_from_ego)
-            image_t = torch.from_numpy(image)
-            if self.split == "train":
-                image_t, intrinsic = augment_camera(image_t, intrinsic, self.augment)
-            images.append(image_t.numpy())
-            intrinsics.append(np.asarray(intrinsic, dtype=np.float32))
-            extrinsics.append(extrinsic.astype(np.float32))
-
+            extrinsics.append(reference_ego_from_sensor(ego_from_sensor, global_from_ego_cam, global_from_ego))
         scene = self.nusc.get("scene", sample["scene_token"])
-        cached = self._cached_target(sample["token"])
-        if cached is None:
-            location = self.nusc.get("log", scene["log_token"])["location"]
-            vehicles = self._vehicle_polygons(sample, ego_from_global)
-            exteriors, holes = self._drivable_polygons(location, global_from_ego[:3, 3], ego_from_global)
-            target = rasterize_bev(vehicles, exteriors, holes, self.x_bound, self.y_bound, raster=self.raster)
-        else:
-            target = cached
-        return {
-            "images": torch.from_numpy(np.stack(images, axis=0)),
-            "intrinsics": torch.from_numpy(np.stack(intrinsics, axis=0)),
-            "extrinsics": torch.from_numpy(np.stack(extrinsics, axis=0)),
-            "target": torch.from_numpy(np.asarray(target, dtype=np.float32)),
-            "sample_token": sample["token"],
-            "scene_description": scene["description"],
-        }
+        location = self.nusc.get("log", scene["log_token"])["location"]
+        return self._assemble_sample(
+            index,
+            image_paths,
+            raw_intrinsics,
+            extrinsics,
+            sample["token"],
+            scene["description"],
+            location,
+            global_from_ego,
+        )
+
+    def __getitem__(self, index: int) -> dict:
+        if index < 0 or index >= len(self.tokens):
+            raise IndexError(f"sample index {index} outside 0..{len(self.tokens) - 1}")
+        record = self.sample_index
+        raw_intrinsics = [record.camera_intrinsics[index, camera_index] for camera_index in range(len(self.cameras))]
+        extrinsics = [record.extrinsic(index, camera_index) for camera_index in range(len(self.cameras))]
+        return self._assemble_sample(
+            index,
+            record.image_paths[index],
+            raw_intrinsics,
+            extrinsics,
+            record.tokens[index],
+            record.scene_descriptions[index],
+            record.locations[index],
+            record.lidar_global_from_ego[index],
+        )
+
+
+def release_worker_devkit(_worker_id: int) -> None:
+    """Drop NuScenes in a forked worker. The compact index is enough to load."""
+    info = torch.utils.data.get_worker_info()
+    if info is None:
+        return
+    release = getattr(info.dataset, "release_devkit", None)
+    if callable(release):
+        release()
 
 
 def build_dataloader(cfg: dict, split: str, shuffle: bool, generator: torch.Generator | None = None) -> DataLoader:
@@ -413,4 +495,5 @@ def build_dataloader(cfg: dict, split: str, shuffle: bool, generator: torch.Gene
     if workers > 0:
         loader_kwargs["persistent_workers"] = True
         loader_kwargs["prefetch_factor"] = 2
+        loader_kwargs["worker_init_fn"] = release_worker_devkit
     return DataLoader(dataset, **loader_kwargs)

@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from data.bev import RASTER_ROUND
-from data.dataset import NuScenesBEVDataset
+from data.dataset import NuScenesBEVDataset, release_worker_devkit
 from utils.config import load_config
 
 
@@ -81,6 +81,7 @@ def make_loader(dataset: NuScenesBEVDataset, batch_size: int, workers: int, pin_
     if workers > 0:
         loader_kwargs["persistent_workers"] = True
         loader_kwargs["prefetch_factor"] = 2
+        loader_kwargs["worker_init_fn"] = release_worker_devkit
     return DataLoader(dataset, **loader_kwargs)
 
 
